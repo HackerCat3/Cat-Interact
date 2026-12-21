@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { ArrowLeft, Heart, Moon, Sun, Sunrise, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, CircleDot, Feather, Heart, Moon, Sparkles, Sun, Sunrise, Volume2, VolumeX, X } from 'lucide-react';
 import type { CatRuntimeEntity, SpriteAnimState } from '../../types/cat';
 
 export type RoomAmbiance = 'morning' | 'golden' | 'cozy_night';
@@ -9,9 +9,13 @@ interface RoomHUDProps {
   crouching: boolean;
   muted: boolean;
   ambiance: RoomAmbiance;
+  activeHandToy: 'wand' | 'laser' | null;
   hoverHint: string | null;
   onToggleMute: () => void;
   onCycleAmbiance: () => void;
+  onSelectHandToy: (toy: 'wand' | 'laser' | null) => void;
+  onTossBall: () => void;
+  onSnapCall: () => void;
 }
 
 const POSE_LABELS: Record<SpriteAnimState, string> = {
@@ -175,9 +179,13 @@ export function RoomHUD({
   crouching,
   muted,
   ambiance,
+  activeHandToy,
   hoverHint,
   onToggleMute,
   onCycleAmbiance,
+  onSelectHandToy,
+  onTossBall,
+  onSnapCall,
 }: RoomHUDProps) {
   return (
     <>
@@ -345,6 +353,108 @@ export function RoomHUD({
             </span>
           )}
         </div>
+      </div>
+
+      {/* Cozy Quick-Play & Care Dock (bottom-right, warm Pixilart palette) */}
+      <div
+        role="toolbar"
+        aria-label="Quick play and care actions"
+        style={{
+          position: 'fixed',
+          bottom: 48,
+          right: 14,
+          zIndex: 24,
+          display: 'flex',
+          alignItems: 'center',
+          gap: '0.36rem',
+          padding: '0.35rem 0.45rem',
+          borderRadius: 14,
+          background: 'rgba(28, 21, 18, 0.86)',
+          backdropFilter: 'blur(6px)',
+          border: '2px solid rgba(243, 224, 198, 0.34)',
+          boxShadow: '0 8px 22px rgba(0,0,0,0.34)',
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => onSelectHandToy('wand')}
+          className="btn btn-sm"
+          style={{
+            padding: '0.32rem 0.58rem',
+            gap: 5,
+            background: activeHandToy === 'wand' ? '#e3a82b' : 'rgba(255, 245, 232, 0.12)',
+            color: activeHandToy === 'wand' ? '#241a15' : '#fff5e6',
+            borderColor: activeHandToy === 'wand' ? '#ffe082' : 'rgba(255, 240, 220, 0.28)',
+          }}
+          title="Wave Feather Wand"
+        >
+          <Feather size={13} aria-hidden="true" />
+          <span style={{ fontSize: '0.64rem', fontFamily: 'var(--font-pixel)' }}>Wand</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onSelectHandToy('laser')}
+          className="btn btn-sm"
+          style={{
+            padding: '0.32rem 0.58rem',
+            gap: 5,
+            background: activeHandToy === 'laser' ? '#e05348' : 'rgba(255, 245, 232, 0.12)',
+            color: '#fff5e6',
+            borderColor: activeHandToy === 'laser' ? '#ff9b93' : 'rgba(255, 240, 220, 0.28)',
+          }}
+          title="Aim Red Laser Dot"
+        >
+          <CircleDot size={13} aria-hidden="true" />
+          <span style={{ fontSize: '0.64rem', fontFamily: 'var(--font-pixel)' }}>Laser</span>
+        </button>
+        <button
+          type="button"
+          onClick={onTossBall}
+          className="btn btn-sm"
+          style={{
+            padding: '0.32rem 0.58rem',
+            gap: 5,
+            background: 'rgba(255, 245, 232, 0.12)',
+            color: '#fff5e6',
+            borderColor: 'rgba(255, 240, 220, 0.28)',
+          }}
+          title="Toss Jingle Ball"
+        >
+          <Sparkles size={13} aria-hidden="true" />
+          <span style={{ fontSize: '0.64rem', fontFamily: 'var(--font-pixel)' }}>Ball</span>
+        </button>
+        <button
+          type="button"
+          onClick={onSnapCall}
+          className="btn btn-sm"
+          style={{
+            padding: '0.32rem 0.58rem',
+            gap: 5,
+            background: 'rgba(88, 185, 124, 0.24)',
+            color: '#eafff1',
+            borderColor: 'rgba(130, 224, 165, 0.45)',
+          }}
+          title="Call cats softly (Space)"
+        >
+          <span style={{ fontSize: '0.64rem', fontFamily: 'var(--font-pixel)' }}>Pspsps</span>
+        </button>
+        {activeHandToy && (
+          <button
+            type="button"
+            onClick={() => onSelectHandToy(null)}
+            className="btn btn-sm"
+            style={{
+              padding: '0.32rem 0.45rem',
+              background: 'rgba(255, 255, 255, 0.14)',
+              color: '#ffe299',
+              borderColor: 'rgba(255, 226, 153, 0.4)',
+            }}
+            aria-label="Put away active toy"
+            title="Put away toy (Esc)"
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        )}
       </div>
 
       {/* Contextual visual hover hint at bottom-center (tells user what mouse interaction does) */}

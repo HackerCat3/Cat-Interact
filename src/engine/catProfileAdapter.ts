@@ -90,10 +90,13 @@ const WORD_NUMS: Record<string, number> = {
 export function parseAgeMonths(bio: string, ageLabel?: string | null): number {
   const lower = bio.toLowerCase();
 
-  // Months (numeric or word)
-  const monthNum = lower.match(/\b(\d{1,2})\s*-?\s*months?\s*-?\s*(?:old)?\b/);
+  // Months (numeric or word) — require "old" or an explicit age-phrasing prefix so duration phrases
+  // like "spent 3 months in foster care" are never mistaken for the cat's age.
+  const monthNum = lower.match(
+    /\b(\d{1,2})\s*-?\s*months?\s*-?\s*old\b|\b(?:is|are|about|approx\.?|approximately|around|aged)\s+(\d{1,2})\s*-?\s*months?\b/
+  );
   if (monthNum) {
-    const n = parseInt(monthNum[1], 10);
+    const n = parseInt(monthNum[1] ?? monthNum[2], 10);
     if (n >= 1 && n <= 24) return n;
   }
   const monthWord = lower.match(
@@ -107,10 +110,13 @@ export function parseAgeMonths(bio: string, ageLabel?: string | null): number {
     return Math.max(1, Math.round(parseInt(weekNum[1], 10) / 4));
   }
 
-  // Years (numeric or word)
-  const yrNum = lower.match(/\b(\d{1,2}(?:\.\d)?)\s*-?\s*years?\s*-?\s*(?:old)?\b/);
+  // Years (numeric or word) — require "old" or an explicit age-phrasing prefix so duration phrases
+  // like "lived with dogs for 2 years" are never mistaken for the cat's age.
+  const yrNum = lower.match(
+    /\b(\d{1,2}(?:\.\d)?)\s*-?\s*years?\s*-?\s*old\b|\b(?:is|are|about|approx\.?|approximately|around|aged)\s+(\d{1,2}(?:\.\d)?)\s*-?\s*years?\b/
+  );
   if (yrNum) {
-    const y = parseFloat(yrNum[1]);
+    const y = parseFloat(yrNum[1] ?? yrNum[2]);
     if (y >= 0.5 && y <= 25) return Math.round(y * 12);
   }
   const yrWord = lower.match(
@@ -279,7 +285,7 @@ function inferVisualFromText(
  * Favorites, Petting Zones, and Care Notes strictly from the cat's real bio & age.
  */
 export function inferAdaptiveProfile(
-  name: string,
+  _name: string,
   bio: string,
   ageMonths: number,
   bondedRole: string | null
@@ -677,8 +683,17 @@ export function adaptMeowListingToCats(
     const roleA = aIsShy && !bIsShy ? 'shy_follower' : !aIsShy && bIsShy ? 'calm_anchor' : 'mutual_pair';
     const roleB = bIsShy && !aIsShy ? 'shy_follower' : !bIsShy && aIsShy ? 'calm_anchor' : 'mutual_pair';
 
-    const visA = inferVisualFromText(nameA, ctxA, baseBreed, '', '', ageMonths);
-    const visB = inferVisualFromText(nameB, ctxB, baseBreed, '', '', ageMonths);
+    const hasCoatMention = (text: string) =>
+      /\b(?:dilute\s+tort|calico|tortoiseshell|tortie|flame\s*point|siamese|snowshoe|orange|ginger|tabby|tuxedo|black|panther|white|gray|grey|blue|smoke)\b/i.test(
+        text
+      );
+    const fallbackColorA = hasCoatMention(ctxA) ? '' : raw.physical?.color?.primary || '';
+    const fallbackColorB = hasCoatMention(ctxB)
+      ? ''
+      : raw.physical?.color?.secondary || raw.physical?.color?.primary || '';
+
+    const visA = inferVisualFromText(nameA, ctxA, baseBreed, fallbackColorA, '', ageMonths);
+    const visB = inferVisualFromText(nameB, ctxB, baseBreed, fallbackColorB, '', ageMonths);
     // Keep same-age bonded pairs visually well matched in scale!
     const sharedScale = computeAgeSizeScale(ageMonths, visA.base_body);
     visA.size_scale = sharedScale;

@@ -279,6 +279,7 @@ export interface CatRuntimeEntity {
   mischiefTargetId: string | null;
   bondedActionCooldown: number;
   wobblePhase: number;
+  heardVoiceUntil?: number;
   lastCaption: string | null;
   captionUntil: number;
 }

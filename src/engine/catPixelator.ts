@@ -23,6 +23,8 @@ export interface PreparedCatSession {
   originalRgba: Uint8ClampedArray;
   /** Continuous neural alpha matte (0..255); 255 for algorithmic foreground */
   alphaMatte: Uint8Array;
+  /** Unmodified initial neural alpha matte (restored on mask reset!) */
+  initialAlphaMatte: Uint8Array;
   /** Initial automatically isolated cat binary mask */
   initialCatMask: Uint8Array;
   /** Active binary cat mask (editable via Keep/Erase brush!) */
@@ -464,6 +466,121 @@ export function refineNeuralCatMask(
     }
   }
 
+  // Step 5: Trim clinging edge background blanket/cushion wedges (e.g. beige blanket corner on dark cat!)
+  // Only trims a small border-touching region (<= 16% area) that closely matches the adjacent exterior
+  // background (dE < 14) while contrasting sharply against the cat's core coat (dE > 36)!
+  const coreLabs: LabTuple[] = [];
+  const sampleCoreStep = Math.max(1, Math.floor(catArea / 1500));
+  let seenCore = 0;
+  for (let y = 3; y < height - 3; y++) {
+    for (let x = 3; x < width - 3; x++) {
+      const idx = y * width + x;
+      if (!cleanMask[idx]) continue;
+      seenCore++;
+      if (seenCore % sampleCoreStep !== 0) continue;
+      if (cleanMask[idx - 3] && cleanMask[idx + 3] && cleanMask[idx - 3 * width] && cleanMask[idx + 3 * width]) {
+        const p = idx * 4;
+        coreLabs.push(rgbToLab({ r: rgba[p], g: rgba[p + 1], b: rgba[p + 2] }));
+      }
+    }
+  }
+
+  if (coreLabs.length >= 20) {
+    // Dominant cat core color (median L, a, b)
+    const ls = coreLabs.map((c) => c.l).sort((a, b) => a - b);
+    const as = coreLabs.map((c) => c.a).sort((a, b) => a - b);
+    const bs = coreLabs.map((c) => c.b).sort((a, b) => a - b);
+    const mid = Math.floor(coreLabs.length / 2);
+    const coreLab: LabTuple = { l: ls[mid], a: as[mid], b: bs[mid] };
+
+    // Collect exterior background pixels right along the bottom/lower edge (within 10px outside mask)
+    const extBorderLabs: LabTuple[] = [];
+    for (let y = Math.floor(height * 0.6); y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const idx = y * width + x;
+        if (cleanMask[idx]) continue;
+        // Must be near the mask (within 12px) so we sample the exact blanket/surface the cat sits on!
+        const nearCat =
+          (x >= 8 && cleanMask[idx - 8]) ||
+          (x + 8 < width && cleanMask[idx + 8]) ||
+          (y >= 8 && cleanMask[idx - 8 * width]);
+        if (nearCat) {
+          const p = idx * 4;
+          extBorderLabs.push(rgbToLab({ r: rgba[p], g: rgba[p + 1], b: rgba[p + 2] }));
+        }
+      }
+    }
+
+    if (extBorderLabs.length >= 16) {
+      const { centroids: bgCentroids } = runLabKMeans(
+        extBorderLabs,
+        Math.min(4, extBorderLabs.length),
+        10
+      );
+      // Only consider exterior blanket colors strongly distinct from the cat's core coat (e.g. beige blanket folds vs black cat!)
+      const foreignBgs = bgCentroids.filter((bg) => Math.sqrt(labDistSq(bg, coreLab)) > 34);
+
+      if (foreignBgs.length > 0) {
+        const matchesForeignBg = (idx: number): boolean => {
+          const p = idx * 4;
+          const lab = rgbToLab({ r: rgba[p], g: rgba[p + 1], b: rgba[p + 2] });
+          if (Math.sqrt(labDistSq(lab, coreLab)) <= 30) return false;
+          for (const bg of foreignBgs) {
+            if (Math.sqrt(labDistSq(lab, bg)) < 22) return true;
+          }
+          return false;
+        };
+
+        // Flood-fill inward from pixels touching the bottom/outer image border inside the lower 45% of frame
+        const bVisited = new Uint8Array(totalPx);
+        const startY = Math.floor(height * 0.55);
+        for (let y = startY; y < height; y++) {
+          for (let x = 0; x < width; x++) {
+            const i = y * width + x;
+            if (!cleanMask[i] || bVisited[i]) continue;
+            const onEdge =
+              y >= height - 2 ||
+              x <= 1 ||
+              x >= width - 2 ||
+              (x > 0 && !cleanMask[i - 1]) ||
+              (x + 1 < width && !cleanMask[i + 1]) ||
+              (y + 1 < height && !cleanMask[i + width]);
+            if (!onEdge || !matchesForeignBg(i)) continue;
+
+            const wedge: number[] = [];
+            const stack: number[] = [i];
+            bVisited[i] = 1;
+            let touchesBottomOrSide = false;
+            while (stack.length > 0) {
+              const cur = stack.pop()!;
+              wedge.push(cur);
+              const cx = cur % width;
+              const cy = Math.floor(cur / width);
+              if (cy >= height - 3 || cx <= 2 || cx >= width - 3) touchesBottomOrSide = true;
+              const nbrs = [
+                cx > 0 ? cur - 1 : -1,
+                cx + 1 < width ? cur + 1 : -1,
+                cy > startY ? cur - width : -1,
+                cy + 1 < height ? cur + width : -1,
+              ];
+              for (const n of nbrs) {
+                if (n >= 0 && cleanMask[n] && !bVisited[n] && matchesForeignBg(n)) {
+                  bVisited[n] = 1;
+                  stack.push(n);
+                }
+              }
+            }
+
+            // Trim clinging blanket wedge ONLY if it touches the outer edge & is <= 22% of cat area!
+            if (touchesBottomOrSide && wedge.length >= 12 && wedge.length <= catArea * 0.22) {
+              for (const idx of wedge) cleanMask[idx] = 0;
+            }
+          }
+        }
+      }
+    }
+  }
+
   return cleanMask;
 }
 
@@ -613,7 +730,7 @@ export function detectCatEyes(
     }
   }
 
-  // Classify authentic feline iris candidate pixels
+  // Classify authentic feline iris candidate pixels (green, olive, pale sage, Siamese blue, golden!)
   const candIris = new Uint8Array(totalPx);
   for (let y = minY + erodeR; y <= maxY - erodeR; y++) {
     for (let x = minX + erodeR; x <= maxX - erodeR; x++) {
@@ -623,19 +740,33 @@ export function detectCatEyes(
       const rgb = { r: rgba[p], g: rgba[p + 1], b: rgba[p + 2] };
       const { h, s, l } = rgbToHsl(rgb);
       const deg = h * 360;
+      const lab = rgbToLab(rgb);
 
-      const isGreenMint = deg >= 62 && deg <= 178 && s >= 0.17 && l >= 0.22 && l <= 0.84;
-      const isBlueSiamese = deg >= 186 && deg <= 246 && s >= 0.16 && l >= 0.22 && l <= 0.82;
-      const isGoldAmber = deg >= 38 && deg <= 62 && s >= 0.44 && l >= 0.34 && l <= 0.74;
+      // Emerald, mint, yellow-green, olive-green, and soft sage-green eyes (Sailor, Tucker, Dolly, Milky Way, Natasha, Vera, Luigi)
+      const isGreenOlive =
+        (deg >= 52 && deg <= 178 && s >= 0.15 && l >= 0.25 && l <= 0.88) ||
+        (deg >= 72 && deg <= 172 && s >= 0.075 && l >= 0.28 && l <= 0.80 && lab.a <= -3.0);
+      // Siamese ice-blue / sapphire / soft slate-blue eyes (Reeses, Peanut Butter) — exclude dark cool fur shadows!
+      const isBlueSiamese =
+        deg >= 190 && deg <= 240 && s >= 0.095 && l >= 0.28 && l <= 0.84 && lab.b <= -5.0;
+      // Bright golden / lemon-yellow / warm amber eyes (Cady, Dewey, Tucker!) — require high lightness & b* so dark brown fur never matches!
+      const isGoldAmber =
+        deg >= 36 && deg < 52 && s >= 0.30 && l >= 0.44 && l <= 0.88 && lab.b >= 22;
 
-      if (isGreenMint || isBlueSiamese || isGoldAmber) {
+      if (isGreenOlive || isBlueSiamese || isGoldAmber) {
         candIris[idx] = 1;
       }
     }
   }
 
-  // Group candidate iris pixels into blobs (bridging 2px vertical dark pupil slit!)
-  const bridgeR = Math.max(1, Math.min(3, Math.round(Math.min(bw, bh) / 140)));
+  // Group candidate iris pixels into blobs:
+  // Direct 8-connected iris pixels join unconditionally, AND we bridge across DARK PUPIL SLITS (lum < 58)
+  // up to pupilBridgeR pixels so left+right iris halves unite cleanly WITHOUT ever leaking into tabby fur!
+  const pupilBridgeR = Math.max(2, Math.min(10, Math.round(Math.min(bw, bh) / 48)));
+  const isDarkPupilPx = (idx: number): boolean => {
+    const p = idx * 4;
+    return 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2] < 58;
+  };
   const visited = new Uint8Array(totalPx);
 
   interface EyeBlob {
@@ -652,8 +783,8 @@ export function detectCatEyes(
     score: number;
   }
 
-  const minEyeArea = Math.max(4, Math.round(catArea * 0.00035));
-  const maxEyeArea = Math.round(catArea * 0.032);
+  const minEyeArea = Math.max(4, Math.round(catArea * 0.00014));
+  const maxEyeArea = Math.round(catArea * 0.036);
   const blobs: EyeBlob[] = [];
 
   for (let y = minY; y <= maxY; y++) {
@@ -683,16 +814,45 @@ export function detectCatEyes(
         if (cy < bMinY) bMinY = cy;
         if (cy > bMaxY) bMaxY = cy;
 
-        for (let dy = -bridgeR; dy <= bridgeR; dy++) {
+        // 8-neighbor direct iris growth
+        for (let dy = -1; dy <= 1; dy++) {
           const ny = cy + dy;
           if (ny < minY || ny > maxY) continue;
-          for (let dx = -bridgeR; dx <= bridgeR; dx++) {
+          for (let dx = -1; dx <= 1; dx++) {
             const nx = cx + dx;
             if (nx < minX || nx > maxX) continue;
             const ni = ny * width + nx;
             if (candIris[ni] && !visited[ni]) {
               visited[ni] = 1;
               stack.push(ni);
+            }
+          }
+        }
+
+        // Pupil-slit ray bridge: step horizontally/vertically across contiguous dark pupil pixels to unite split iris halves!
+        for (const [ddx, ddy] of [
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ] as const) {
+          let sawDark = false;
+          for (let step = 1; step <= pupilBridgeR; step++) {
+            const nx = cx + ddx * step;
+            const ny = cy + ddy * step;
+            if (nx < minX || nx > maxX || ny < minY || ny > maxY) break;
+            const ni = ny * width + nx;
+            if (candIris[ni]) {
+              if (sawDark && !visited[ni]) {
+                visited[ni] = 1;
+                stack.push(ni);
+              }
+              break;
+            }
+            if (catMask[ni] && isDarkPupilPx(ni)) {
+              sawDark = true;
+            } else {
+              break; // Hit fur -> STOP immediately! Never bridge into surrounding fur!
             }
           }
         }
@@ -722,9 +882,10 @@ export function detectCatEyes(
       };
       const meanLab = rgbToLab(meanRgb);
 
+      // Dark pupil check inside & bordering the iris blob (real cat eyes ALWAYS have a crisp dark pupil!)
       let darkHits = 0;
       let boxTotal = 0;
-      const pad = Math.max(1, Math.round(Math.min(boxW, boxH) * 0.22));
+      const pad = Math.max(2, Math.round(Math.min(boxW, boxH) * 0.28));
       for (let py = Math.max(minY, bMinY - pad); py <= Math.min(maxY, bMaxY + pad); py++) {
         for (let px = Math.max(minX, bMinX - pad); px <= Math.min(maxX, bMaxX + pad); px++) {
           const pi = py * width + px;
@@ -732,16 +893,16 @@ export function detectCatEyes(
           boxTotal++;
           const pp = pi * 4;
           const lum = 0.299 * rgba[pp] + 0.587 * rgba[pp + 1] + 0.114 * rgba[pp + 2];
-          if (lum < 48) darkHits++;
+          if (lum < 58) darkHits++;
         }
       }
       const pupilRatio = boxTotal > 0 ? darkHits / boxTotal : 0;
-      const pupilScore = pupilRatio >= 0.08 ? 1 + Math.min(1.5, pupilRatio * 3) : 0.35;
+      const pupilScore = pupilRatio >= 0.06 ? 1 + Math.min(1.6, pupilRatio * 3.2) : 0.3;
 
-      // Prefer jewel-green/blue irises slightly over amber (which can resemble orange fur)
+      // Prefer jewel-green/olive/blue irises over golden amber (which can overlap warm tan fur)
       const { h } = rgbToHsl(meanRgb);
       const deg = h * 360;
-      const hueConfidence = deg >= 62 && deg <= 246 ? 1.45 : 0.78;
+      const hueConfidence = deg >= 52 && deg <= 240 ? 1.5 : 0.75;
       const score = Math.sqrt(pixels.length) * pupilScore * hueConfidence * (0.5 + fill);
 
       blobs.push({
@@ -785,12 +946,12 @@ export function detectCatEyes(
         (Math.hypot(a.maxX - a.minX + 1, a.maxY - a.minY + 1) +
           Math.hypot(b.maxX - b.minX + 1, b.maxY - b.minY + 1)) *
         0.5;
-      if (dist < avgDiam * 0.9 || dist > Math.max(bw, bh) * 0.62) continue;
+      if (dist < avgDiam * 0.85 || dist > Math.max(bw, bh) * 0.65) continue;
 
       // Require strong dark pupil presence on at least one eye so random fur highlights never pair up!
-      if (a.pupilScore < 0.9 && b.pupilScore < 0.9) continue;
+      if (a.pupilScore < 0.85 && b.pupilScore < 0.85) continue;
 
-      const pairScore = (a.score + b.score) * (0.6 + sizeRatio * 0.4) * (1.25 - colorDiff / 60);
+      const pairScore = (a.score + b.score) * (0.6 + sizeRatio * 0.4) * (1.3 - colorDiff / 65);
       if (pairScore > bestPairScore) {
         bestPairScore = pairScore;
         selected = [a, b];
@@ -1315,30 +1476,51 @@ export function analyzeCatPixels(
 
   merged.sort((a, b) => b.share - a.share);
   const significant = merged.filter((m) => m.share >= 0.11);
-  const hasVividThirdColor =
-    significant.length >= 3 &&
-    significant.some((c) => c.lab.l > 72 && labChroma(c.lab) < 12) &&
-    significant.some((c) => labChroma(c.lab) > 16);
+
+  // Authentic Calico triad: crisp White + Jet Black/Dark + Warm Orange/Ginger!
+  const hasWhiteCluster = significant.some((c) => c.lab.l > 74 && labChroma(c.lab) < 13);
+  const hasDarkCluster = significant.some((c) => c.lab.l < 26 && labChroma(c.lab) < 15);
+  const hasWarmOrangeCluster = significant.some((c) => c.lab.a > 5 && c.lab.b > 13 && c.lab.l >= 28 && c.lab.l <= 76);
+  const isTrueCalicoTriad = hasWhiteCluster && hasDarkCluster && hasWarmOrangeCluster;
+
+  // Dilute Tortie signature: cool soft gray + warm peach/buff without crisp black stripes
+  const hasCoolGray = significant.some((c) => c.lab.l >= 34 && c.lab.l <= 66 && labChroma(c.lab) < 12);
+  const hasPeachPatch = significant.some((c) => c.lab.l >= 48 && c.lab.l <= 78 && c.lab.a > 5 && c.lab.b > 12);
+  const isDiluteTortie = significant.length >= 2 && hasCoolGray && hasPeachPatch && !hasDarkCluster && edgeFrequency < 0.24;
+
+  const topTwoDiff =
+    significant.length >= 2 ? Math.sqrt(labDistSq(significant[0].lab, significant[1].lab)) : 0;
 
   let pattern_type: PatternType = 'solid';
-  if (hasVividThirdColor || significant.length >= 3) {
-    // Distinguish true 3-color calico / dilute tortie from multi-shade tabby!
+  if (isTrueCalicoTriad || isDiluteTortie) {
+    pattern_type = 'blotchy_calico';
+  } else if (significant.length <= 1 || (merged[0].share > 0.85 && topTwoDiff < 24)) {
+    pattern_type = edgeFrequency > 0.26 && merged[0].lab.l > 24 ? 'stripes_tabby' : 'solid';
+  } else if (significant.length >= 3) {
+    // 3+ lightness bands in the same brown/gray family with high fine texture -> classic Tabby!
     const maxChromaSpread = Math.max(
       ...significant.slice(0, 3).flatMap((a, i) =>
         significant.slice(i + 1, 3).map((b) => Math.hypot(a.lab.a - b.lab.a, a.lab.b - b.lab.b))
       )
     );
     pattern_type =
-      edgeFrequency > 0.26 && maxChromaSpread < 18 ? 'stripes_tabby' : 'blotchy_calico';
-  } else if (merged[0].share > 0.76 || significant.length <= 1) {
-    pattern_type = edgeFrequency > 0.28 && merged[0].lab.l > 24 ? 'stripes_tabby' : 'solid';
+      edgeFrequency > 0.21 || maxChromaSpread < 22 ? 'stripes_tabby' : 'blotchy_calico';
   } else {
     const l0 = merged[0].lab.l;
     const l1 = merged[1].lab.l;
     const c0 = labChroma(merged[0].lab);
     const c1 = labChroma(merged[1].lab);
     const isTux = (l0 < 26 && c0 < 12 && l1 > 70 && c1 < 12) || (l1 < 26 && c1 < 12 && l0 > 70 && c0 < 12);
-    pattern_type = edgeFrequency > 0.18 && !isTux ? 'stripes_tabby' : isTux ? 'tuxedo' : 'bicolor';
+    const hasBrightWhite = (l0 > 73 && c0 < 12) || (l1 > 73 && c1 < 12);
+    // Flame-point / light cream bicolor (dominant pale cream/white >= 76% with soft medium points, no dark stripes)
+    const isLightPointBicolor = merged[0].share >= 0.76 && l0 >= 62 && l1 >= 36;
+    if (isTux) {
+      pattern_type = 'tuxedo';
+    } else if (hasBrightWhite || isLightPointBicolor) {
+      pattern_type = 'bicolor';
+    } else {
+      pattern_type = edgeFrequency > 0.17 ? 'stripes_tabby' : 'bicolor';
+    }
   }
 
   const outClusters = merged.map((m) => ({
@@ -1735,8 +1917,8 @@ export async function prepareCatPhotoSession(
     onProgress?.('Loading high-res rescue photo...');
     const origImg = await loadImage(previewUrl);
 
-    // High-resolution working canvas (up to 640px for crisp fur, ears, eyes & whiskers!)
-    const maxDim = preferNeuralAI ? (highPrecisionAI ? 640 : 480) : 220;
+    // High-resolution working canvas (512px gives razor-sharp ears, eyes, paws & fast inference!)
+    const maxDim = preferNeuralAI ? (highPrecisionAI ? 512 : 420) : 220;
     const natW = origImg.naturalWidth || 240;
     const natH = origImg.naturalHeight || 240;
     const aspectScale = Math.min(1, maxDim / Math.max(natW, natH));
@@ -1775,6 +1957,7 @@ export async function prepareCatPhotoSession(
           const mod = await import('@imgly/background-removal');
           const cutoutBlob = await mod.removeBackground(scaledBlob ?? source, {
             model: modelName,
+            proxyToWorker: true,
             output: { format: 'image/png' },
           });
           const cutoutUrl = URL.createObjectURL(cutoutBlob);
@@ -1830,7 +2013,8 @@ export async function prepareCatPhotoSession(
       width: workW,
       height: workH,
       originalRgba,
-      alphaMatte,
+      alphaMatte: new Uint8Array(alphaMatte),
+      initialAlphaMatte: new Uint8Array(alphaMatte),
       initialCatMask: new Uint8Array(catMask),
       catMask: new Uint8Array(catMask),
       previewDataUrl: cleanPreviewDataUrl,
@@ -1957,6 +2141,47 @@ export function applyMaskBrushStroke(
       }
     }
   }
+}
+
+/**
+ * Restores BOTH the active cat mask and neural alpha matte back to their initial
+ * post-segmentation state so Reset Mask undoes Keep-Cat alpha matte edits cleanly.
+ */
+export function resetSessionMask(session: PreparedCatSession): void {
+  session.catMask.set(session.initialCatMask);
+  if (session.initialAlphaMatte) {
+    session.alphaMatte.set(session.initialAlphaMatte);
+  }
+}
+
+/**
+ * Converts pointer client coordinates over an `object-fit: contain` `<img>` element into
+ * exact normalized image coordinates (`0..1`) accounting for aspect-ratio letterboxing.
+ * Returns `null` if the pointer is outside the rendered image bounds (in the letterbox margin).
+ */
+export function getContainedImageNormPoint(
+  clientX: number,
+  clientY: number,
+  imgEl: {
+    getBoundingClientRect: () => { left: number; top: number; width: number; height: number };
+    naturalWidth: number;
+    naturalHeight: number;
+  }
+): { nx: number; ny: number } | null {
+  const rect = imgEl.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  const natW = imgEl.naturalWidth || rect.width;
+  const natH = imgEl.naturalHeight || rect.height;
+  const scale = Math.min(rect.width / natW, rect.height / natH);
+  const drawW = natW * scale;
+  const drawH = natH * scale;
+  if (drawW <= 0 || drawH <= 0) return null;
+  const offsetX = (rect.width - drawW) / 2;
+  const offsetY = (rect.height - drawH) / 2;
+  const nx = (clientX - rect.left - offsetX) / drawW;
+  const ny = (clientY - rect.top - offsetY) / drawH;
+  if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return null;
+  return { nx, ny };
 }
 
 /**

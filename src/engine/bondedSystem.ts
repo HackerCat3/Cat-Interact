@@ -23,9 +23,12 @@ export function updateBondedDynamics(
     return;
   }
 
+  const prevBuffed = new Map(cats.map((c) => [c.profile.id, c.socialBuffActive]));
   for (const cat of cats) {
     cat.socialBuffActive = false;
   }
+
+  const processedPairs = new Set<string>();
 
   for (let i = 0; i < cats.length; i++) {
     const a = cats[i];
@@ -41,22 +44,24 @@ export function updateBondedDynamics(
       (a.stats.trust > 40 || (a.brain.isSocialAnchor && a.stats.trust > 15)) &&
       a.stats.stress < 42 &&
       a.state !== 'FLEEING' &&
-      a.state !== 'OVERSTIMULATED';
+      a.state !== 'OVERSTIMULATED' &&
+      a.state !== 'STRESSED_DIARRHEA';
 
     if (partnerACalm && dist <= 3.5) {
-      const wasBuffed = b.socialBuffActive;
+      const wasBuffed = Boolean(prevBuffed.get(b.profile.id));
       b.socialBuffActive = true;
       b.stats.stress = Math.max(0, b.stats.stress - 3.5 * dt);
-      if (!wasBuffed && b.brain.isBondedDependent && Math.random() < 0.35 * dt) {
+      if (!wasBuffed && b.brain.isBondedDependent) {
         emitEmote(b.profile.id, '💞', `*feels braver near ${a.profile.name}*`);
       }
     }
 
     // 2. Bonded Pair Mutual Grooming (Licking) & Cuddling!
     // ANY bonded cat (shy or extroverted!) will happily groom/lick their partner's ears and cuddle.
+    const pairKey = [a.profile.id, b.profile.id].sort().join('|');
     const idleStates = new Set(['WATCHING', 'ON_CAT_BED', 'SLEEPING']);
     if (
-      i === 0 &&
+      !processedPairs.has(pairKey) &&
       idleStates.has(a.state) &&
       idleStates.has(b.state) &&
       a.bondedActionCooldown <= 0 &&
@@ -66,6 +71,7 @@ export function updateBondedDynamics(
       !a.isBeingPetted &&
       !b.isBeingPetted
     ) {
+      processedPairs.add(pairKey);
       // Equal 50/50 chance for EITHER partner (including shy cats like Needo, Peaches, Winnie!) to groom the other!
       const groomer = Math.random() < 0.5 ? a : b;
       const receiver = groomer === a ? b : a;
@@ -97,7 +103,11 @@ export function updateBondedDynamics(
       b.targetX = playerX;
       b.targetZ = Math.max(2.3, playerZ + 2.3);
       b.stateTimer = 5.0;
-      soundEngine.playMeow(true);
+      soundEngine.playMeow(true, {
+        sizeScale: b.profile.visual_config.size_scale,
+        seed: b.profile.id,
+        mood: 'demand',
+      });
       emitEmote(b.profile.id, '🎵', `*MEOW! ${b.profile.name} barges in for pets!*`);
     }
   }

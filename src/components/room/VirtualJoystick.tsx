@@ -19,6 +19,8 @@ export function VirtualJoystick({
   const [isTouch, setIsTouch] = useState(false);
   const padRef = useRef<HTMLDivElement | null>(null);
   const pointerIdRef = useRef<number | null>(null);
+  const onMoveVectorRef = useRef(onMoveVector);
+  onMoveVectorRef.current = onMoveVector;
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const maxRadius = 32;
 
@@ -27,7 +29,10 @@ export function VirtualJoystick({
     setIsTouch(mq.matches);
     const onChange = (e: MediaQueryListEvent) => setIsTouch(e.matches);
     mq.addEventListener?.('change', onChange);
-    return () => mq.removeEventListener?.('change', onChange);
+    return () => {
+      mq.removeEventListener?.('change', onChange);
+      onMoveVectorRef.current(0, 0);
+    };
   }, []);
 
   if (!isTouch) return null;

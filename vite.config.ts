@@ -11,6 +11,7 @@ const ALLOWED_PHOTO_HOSTS = new Set([
 function meowRescueLiveSyncPlugin(): Plugin {
   let cachedPayload: Awaited<ReturnType<typeof fetchLiveMeowRescueData>> | null = null;
   let cachedAt = 0;
+  let inflightFetch: Promise<Awaited<ReturnType<typeof fetchLiveMeowRescueData>>> | null = null;
 
   return {
     name: 'meow-cat-rescue-live-sync',
@@ -24,8 +25,18 @@ function meowRescueLiveSyncPlugin(): Plugin {
             const force = urlObj.searchParams.get('force') === '1';
             const now = Date.now();
             if (!cachedPayload || force || now - cachedAt > 60_000) {
-              cachedPayload = await fetchLiveMeowRescueData();
-              cachedAt = now;
+              if (!inflightFetch) {
+                inflightFetch = fetchLiveMeowRescueData()
+                  .then((data) => {
+                    cachedPayload = data;
+                    cachedAt = Date.now();
+                    return data;
+                  })
+                  .finally(() => {
+                    inflightFetch = null;
+                  });
+              }
+              await inflightFetch;
             }
             res.setHeader('Content-Type', 'application/json');
             res.setHeader('Cache-Control', 'no-store');
@@ -52,19 +63,25 @@ function meowRescueLiveSyncPlugin(): Plugin {
               return;
             }
             const parsed = new URL(target);
-            if (!ALLOWED_PHOTO_HOSTS.has(parsed.hostname)) {
+            if (parsed.protocol !== 'https:' || !ALLOWED_PHOTO_HOSTS.has(parsed.hostname)) {
               res.statusCode = 403;
-              res.end('Host not allowed');
+              res.end('Host or protocol not allowed');
               return;
             }
-            const upstream = await fetch(target);
+            const upstream = await fetch(target, { signal: AbortSignal.timeout(12_000) });
             if (!upstream.ok) {
               res.statusCode = upstream.status;
               res.end('Upstream photo error');
               return;
             }
+            const contentType = upstream.headers.get('content-type') || '';
+            if (!contentType.toLowerCase().startsWith('image/')) {
+              res.statusCode = 415;
+              res.end('Upstream response is not an image');
+              return;
+            }
             const buf = Buffer.from(await upstream.arrayBuffer());
-            res.setHeader('Content-Type', upstream.headers.get('content-type') || 'image/jpeg');
+            res.setHeader('Content-Type', contentType);
             res.setHeader('Access-Control-Allow-Origin', '*');
             res.setHeader('Cache-Control', 'public, max-age=3600');
             res.end(buf);

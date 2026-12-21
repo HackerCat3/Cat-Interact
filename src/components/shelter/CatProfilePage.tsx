@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -22,8 +22,10 @@ import { SPECIAL_NEED_META } from '../../data/specialNeeds';
 import { getAgeLifeStage } from '../../engine/catProfileAdapter';
 import {
   applyMaskBrushStroke,
+  getContainedImageNormPoint,
   prepareCatPhotoSession,
   renderPixelatedCatFromSession,
+  resetSessionMask,
   type OutlineStyle,
   type PixelatedCatResult,
   type PreparedCatSession,
@@ -96,6 +98,20 @@ export function CatProfilePage({ cats, onCatsUpdated }: CatProfilePageProps) {
   const [brushMode, setBrushMode] = useState<'none' | 'keep' | 'erase'>('none');
   const sessionRef = useRef<PreparedCatSession | null>(null);
   const brushingRef = useRef(false);
+  const activeCatIdRef = useRef<string | undefined>(id);
+
+  // Reset per-cat pixelator & animation state whenever navigating to a different cat!
+  useEffect(() => {
+    activeCatIdRef.current = id;
+    sessionRef.current = null;
+    brushingRef.current = false;
+    setPixelResult(null);
+    setPixelError(null);
+    setPixelStage(null);
+    setPixelating(false);
+    setBrushMode('none');
+    setPreviewAnim('sit');
+  }, [id]);
 
   const cat = cats.find((c) => c.id === id) ?? null;
   const partner =
@@ -142,6 +158,7 @@ export function CatProfilePage({ cats, onCatsUpdated }: CatProfilePageProps) {
 
   const handleRunExactPixelator = async () => {
     if (!proxiedPhoto) return;
+    const targetCatId = cat.id;
     setPixelating(true);
     setPixelError(null);
     setPixelStage('Loading high-res MEOW photo...');
@@ -150,8 +167,11 @@ export function CatProfilePage({ cats, onCatsUpdated }: CatProfilePageProps) {
         preferNeuralAI: true,
         highPrecisionAI: true,
         singleSubjectOnly: true,
-        onProgress: (st) => setPixelStage(st),
+        onProgress: (st) => {
+          if (activeCatIdRef.current === targetCatId) setPixelStage(st);
+        },
       });
+      if (activeCatIdRef.current !== targetCatId) return;
       sessionRef.current = session;
       const res = renderPixelatedCatFromSession(session, {
         gridSize: pixelGrid,
@@ -160,20 +180,23 @@ export function CatProfilePage({ cats, onCatsUpdated }: CatProfilePageProps) {
       });
       setPixelResult(res);
     } catch {
-      setPixelError('Could not load photo pixels right now. Try uploading the photo in Rescue Intake.');
+      if (activeCatIdRef.current === targetCatId) {
+        setPixelError('Could not load photo pixels right now. Try uploading the photo in Rescue Intake.');
+      }
     } finally {
-      setPixelating(false);
-      setPixelStage(null);
+      if (activeCatIdRef.current === targetCatId) {
+        setPixelating(false);
+        setPixelStage(null);
+      }
     }
   };
 
   const paintProfileMask = (e: React.PointerEvent<HTMLImageElement>) => {
     const s = sessionRef.current;
     if (!s || brushMode === 'none') return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    applyMaskBrushStroke(s, nx, ny, 0.055, brushMode === 'keep');
+    const pt = getContainedImageNormPoint(e.clientX, e.clientY, e.currentTarget);
+    if (!pt) return;
+    applyMaskBrushStroke(s, pt.nx, pt.ny, 0.055, brushMode === 'keep');
     rerenderProfilePixel();
   };
 
@@ -402,7 +425,7 @@ export function CatProfilePage({ cats, onCatsUpdated }: CatProfilePageProps) {
                         onClick={() => {
                           const s = sessionRef.current;
                           if (s) {
-                            s.catMask = new Uint8Array(s.initialCatMask);
+                            resetSessionMask(s);
                             rerenderProfilePixel();
                           }
                         }}

@@ -23,15 +23,15 @@ export interface RoomLandmarks {
 }
 
 export const ROOM_LANDMARKS: RoomLandmarks = {
-  hideTable: { x: 0.4, z: 12.6 },
-  bedLeft: { x: -5.4, z: 11.8 },
-  bedRight: { x: 5.4, z: 11.8 },
-  litterTray: { x: -7.8, z: 12.9 },
-  foodBowl: { x: -2.0, z: 8.6 },
-  cupboard: { x: -9.4, z: 6.8 },
-  toyBox: { x: 9.4, z: 6.8 },
-  catTree: { x: 7.7, z: 12.8 },
-  windowSpot: { x: 0.4, z: 12.9 },
+  hideTable: { x: 0.0, z: 11.4 },
+  bedLeft: { x: -6.5, z: 3.8 },
+  bedRight: { x: 6.5, z: 3.8 },
+  litterTray: { x: -7.4, z: 12.1 },
+  foodBowl: { x: -4.4, z: 7.6 },
+  cupboard: { x: -8.6, z: 5.8 },
+  toyBox: { x: 8.6, z: 6.2 },
+  catTree: { x: 7.2, z: 11.4 },
+  windowSpot: { x: 0.0, z: 13.0 },
 };
 
 export interface PlayerRoomState {
@@ -72,12 +72,12 @@ export function createInitialMischiefProps(): RoomMischiefProp[] {
     {
       id: 'mug',
       label: 'Ceramic Mug',
-      tableX: -0.6,
+      tableX: -1.5,
       tableY: 1.48,
-      tableZ: 12.0,
-      x: -0.6,
+      tableZ: 11.4,
+      x: -1.5,
       y: 1.48,
-      z: 12.0,
+      z: 11.4,
       knocked: false,
       color: '#D96B43',
       accent: '#FFF5E6',
@@ -85,12 +85,12 @@ export function createInitialMischiefProps(): RoomMischiefProp[] {
     {
       id: 'plant',
       label: 'Catnip Pot',
-      tableX: 1.4,
+      tableX: 1.5,
       tableY: 1.48,
-      tableZ: 12.2,
-      x: 1.4,
+      tableZ: 11.4,
+      x: 1.5,
       y: 1.48,
-      z: 12.2,
+      z: 11.4,
       knocked: false,
       color: '#5EA86A',
       accent: '#B7724B',
@@ -98,12 +98,12 @@ export function createInitialMischiefProps(): RoomMischiefProp[] {
     {
       id: 'yarn',
       label: 'Wool Yarn Ball',
-      tableX: 0.4,
+      tableX: 0.0,
       tableY: 1.48,
-      tableZ: 12.5,
-      x: 0.4,
+      tableZ: 11.4,
+      x: 0.0,
       y: 1.48,
-      z: 12.5,
+      z: 11.4,
       knocked: false,
       color: '#E3A82B',
       accent: '#FFF0B8',
@@ -111,11 +111,19 @@ export function createInitialMischiefProps(): RoomMischiefProp[] {
   ];
 }
 
+export interface ActiveHandToyState {
+  kind: 'wand' | 'laser';
+  x: number;
+  z: number;
+  speed: number;
+}
+
 export interface RoomTickContext {
   player: PlayerRoomState;
   allCats: CatRuntimeEntity[];
   floorObjects: ActiveFloorObject[];
   mischiefProps?: RoomMischiefProp[];
+  activeHandToy?: ActiveHandToyState | null;
   emitEmote: (catId: string, symbol: string, caption?: string) => void;
 }
 
@@ -208,6 +216,185 @@ export function compileCatBrain(profile: CatProfile): CatBrain {
   };
 }
 
+function pickAvailableBed(
+  cat: CatRuntimeEntity,
+  allCats: CatRuntimeEntity[]
+): { x: number; z: number } | null {
+  const beds = [ROOM_LANDMARKS.bedLeft, ROOM_LANDMARKS.bedRight];
+  const isBedTaken = (bed: { x: number; z: number }) =>
+    allCats.some(
+      (other) =>
+        other.profile.id !== cat.profile.id &&
+        other.state === 'ON_CAT_BED' &&
+        (Math.hypot(other.x - bed.x, other.z - bed.z) < 1.8 ||
+          Math.hypot(other.targetX - bed.x, other.targetZ - bed.z) < 1.8)
+    );
+  const freeBeds = beds.filter((b) => !isBedTaken(b));
+  if (freeBeds.length === 0) return null;
+  return freeBeds[Math.floor(Math.random() * freeBeds.length)];
+}
+
+function getHideSpotForCat(cat: CatRuntimeEntity, allCats: CatRuntimeEntity[]): { x: number; z: number } {
+  const slotIdx = Math.max(0, allCats.findIndex((c) => c.profile.id === cat.profile.id));
+  const offsetX = allCats.length > 1 ? (slotIdx % 2 === 0 ? -1.05 : 1.05) : 0;
+  return {
+    x: ROOM_LANDMARKS.hideTable.x + offsetX,
+    z: ROOM_LANDMARKS.hideTable.z - 0.1,
+  };
+}
+
+function getPlaySlotAround(
+  targetX: number,
+  targetZ: number,
+  cat: CatRuntimeEntity,
+  allCats: CatRuntimeEntity[],
+  radius = 1.15
+): { x: number; z: number } {
+  if (allCats.length <= 1) {
+    const dx = cat.x - targetX;
+    const dz = cat.z - targetZ;
+    const d = Math.hypot(dx, dz);
+    if (d < 0.05) {
+      return { x: clamp(targetX - radius, -7.2, 7.2), z: clamp(targetZ, 3.0, 12.6) };
+    }
+    return {
+      x: clamp(targetX + (dx / d) * radius, -7.2, 7.2),
+      z: clamp(targetZ + (dz / d) * radius, 3.0, 12.6),
+    };
+  }
+  const slotIdx = Math.max(0, allCats.findIndex((c) => c.profile.id === cat.profile.id));
+  // Spread multiple cats cleanly left/right/front around the toy so they never stack!
+  const angle = slotIdx % 2 === 0 ? Math.PI * 0.88 : Math.PI * 0.12;
+  const ringScale = 1 + Math.floor(slotIdx / 2) * 0.45;
+  return {
+    x: clamp(targetX + Math.cos(angle) * radius * ringScale, -7.2, 7.2),
+    z: clamp(targetZ - Math.sin(angle) * (radius * 0.55) * ringScale, 3.0, 12.6),
+  };
+}
+
+/**
+ * Resolves realistic cat-to-cat personal space separation AND solid room furniture collisions
+ * so cats never overlap/stack on top of each other or clip through solid props.
+ */
+export function resolveRoomCollisions(
+  cats: CatRuntimeEntity[],
+  floorObjects: ActiveFloorObject[],
+  dt: number
+): void {
+  const pushRate = Math.min(1, Math.max(0.22, dt * 8.5));
+
+  // 1. Cat-to-cat personal space separation (never stack on top of each other!)
+  for (let i = 0; i < cats.length; i++) {
+    const a = cats[i];
+    if (a.state === 'HELD') continue;
+    for (let j = i + 1; j < cats.length; j++) {
+      const b = cats[j];
+      if (b.state === 'HELD') continue;
+
+      const bondedClose =
+        a.profile.bonded_partner_id === b.profile.id &&
+        (a.state === 'GROOMING_PARTNER' ||
+          a.state === 'CUDDLING_PARTNER' ||
+          b.state === 'GROOMING_PARTNER' ||
+          b.state === 'CUDDLING_PARTNER');
+
+      const minDist = bondedClose ? 1.38 : 1.95;
+      let dx = b.x - a.x;
+      let dz = b.z - a.z;
+      let dist = Math.hypot(dx, dz);
+
+      if (dist < minDist) {
+        if (dist < 0.02) {
+          // Deterministic horizontal split so cats step cleanly side-by-side
+          dx = a.profile.id < b.profile.id ? 1 : -1;
+          dz = 0.08;
+          dist = Math.hypot(dx, dz);
+        }
+        const overlap = minDist - dist;
+        // Favor lateral X separation so both cats stay clearly visible side-by-side
+        const nx = (dx / dist) * 1.12;
+        const nz = (dz / dist) * 0.72;
+        const nLen = Math.hypot(nx, nz) || 1;
+        const ux = nx / nLen;
+        const uz = nz / nLen;
+
+        const aStationary = a.state === 'ON_CAT_BED' || a.state === 'SLEEPING' || a.state === 'USING_LITTER';
+        const bStationary = b.state === 'ON_CAT_BED' || b.state === 'SLEEPING' || b.state === 'USING_LITTER';
+
+        const aShare = aStationary && !bStationary ? 0 : !aStationary && bStationary ? 1 : 0.5;
+        const bShare = 1 - aShare;
+        const step = overlap * pushRate;
+
+        a.x = clamp(a.x - ux * step * aShare, -7.8, 7.8);
+        a.z = clamp(a.z - uz * step * aShare, 2.5, 13.3);
+        b.x = clamp(b.x + ux * step * bShare, -7.8, 7.8);
+        b.z = clamp(b.z + uz * step * bShare, 2.5, 13.3);
+      }
+    }
+  }
+
+  // 2. Solid room furniture & prop boundaries
+  const bowl = floorObjects.find((o) => o.kind === 'food_bowl');
+
+  for (const cat of cats) {
+    if (cat.state === 'HELD') continue;
+
+    // Keep cats out of Left Pantry Cabinet & Right Woven Toy Basket
+    if (cat.z < 7.8 && cat.x < -7.05) {
+      cat.x = -7.05;
+    }
+    if (cat.z < 7.8 && cat.x > 7.05) {
+      cat.x = 7.05;
+    }
+
+    // Keep cats from standing directly on top of the Food Bowl (sit cleanly beside it!)
+    if (bowl) {
+      const bdx = cat.x - bowl.x;
+      const bdz = cat.z - bowl.z;
+      const bDist = Math.hypot(bdx, bdz);
+      const minBowlDist = 0.92;
+      if (bDist < minBowlDist) {
+        const nx = bDist < 0.02 ? (cat.x >= bowl.x ? 1 : -1) : bdx / bDist;
+        const nz = bDist < 0.02 ? 0 : bdz / bDist;
+        cat.x = clamp(bowl.x + nx * minBowlDist, -7.8, 7.8);
+        cat.z = clamp(bowl.z + nz * minBowlDist, 2.5, 13.3);
+      }
+    }
+
+    // Keep cats out of the Litter Tray unless actively using it
+    if (cat.state !== 'USING_LITTER' && cat.state !== 'STRESSED_DIARRHEA') {
+      const ldx = cat.x - ROOM_LANDMARKS.litterTray.x;
+      const ldz = cat.z - ROOM_LANDMARKS.litterTray.z;
+      const lDist = Math.hypot(ldx, ldz);
+      const minLitterDist = 1.25;
+      if (lDist < minLitterDist) {
+        const nx = lDist < 0.02 ? 1 : ldx / lDist;
+        const nz = lDist < 0.02 ? -0.5 : ldz / lDist;
+        cat.x = clamp(ROOM_LANDMARKS.litterTray.x + nx * minLitterDist, -7.8, 7.8);
+        cat.z = clamp(ROOM_LANDMARKS.litterTray.z + nz * minLitterDist, 2.5, 13.3);
+      }
+    }
+
+    // Keep cats from walking straight through the Coffee Table unless hiding under it or doing mischief
+    if (cat.state !== 'HIDING' && cat.state !== 'FLEEING' && cat.state !== 'MISCHIEF') {
+      const inTableX = cat.x > -2.15 && cat.x < 2.15;
+      const inTableZ = cat.z > 10.65 && cat.z < 12.15;
+      if (inTableX && inTableZ) {
+        // Push out gently to the nearest edge (usually in front of the coffee table)
+        const distFront = cat.z - 10.65;
+        const distBack = 12.15 - cat.z;
+        const distLeft = cat.x - -2.15;
+        const distRight = 2.15 - cat.x;
+        const minEdge = Math.min(distFront, distBack, distLeft, distRight);
+        if (minEdge === distFront) cat.z = 10.65;
+        else if (minEdge === distBack) cat.z = 12.15;
+        else if (minEdge === distLeft) cat.x = -2.15;
+        else cat.x = 2.15;
+      }
+    }
+  }
+}
+
 export function createCatRuntimeEntity(
   profile: CatProfile,
   slotIndex = 0
@@ -224,21 +411,22 @@ export function createCatRuntimeEntity(
   let initialTimer = 18 + slotIndex * 6;
 
   if (startHiding) {
-    startX = ROOM_LANDMARKS.hideTable.x + (slotIndex === 0 ? -0.45 : 0.65);
+    startX = ROOM_LANDMARKS.hideTable.x + (slotIndex === 0 ? -1.05 : 1.05);
     startZ = ROOM_LANDMARKS.hideTable.z - 0.1;
     state = 'HIDING';
     animState = 'hide';
     initialTimer = 24;
   } else if (startLazy || (brain.isSeniorGentle && slotIndex === 0)) {
-    startX = ROOM_LANDMARKS.bedLeft.x;
+    const startBed = slotIndex % 2 === 0 ? ROOM_LANDMARKS.bedLeft : ROOM_LANDMARKS.bedRight;
+    startX = startBed.x;
     startY = 0.36;
-    startZ = ROOM_LANDMARKS.bedLeft.z;
+    startZ = startBed.z;
     state = 'ON_CAT_BED';
     animState = startLazy ? 'sleep' : 'loaf';
     initialTimer = startLazy ? 65 : 36;
   } else if (brain.isWindowLover) {
-    startX = ROOM_LANDMARKS.windowSpot.x;
-    startZ = 10.6;
+    startX = ROOM_LANDMARKS.windowSpot.x + (slotIndex % 2 === 0 ? -1.1 : 1.1);
+    startZ = 10.2;
     state = 'WATCHING';
     animState = 'sit';
     initialTimer = 14;
@@ -330,7 +518,9 @@ export function tickCatAI(
   if (!cat.isBeingPetted) {
     cat.stats.overstimulation = clamp(cat.stats.overstimulation - 7.5 * dt, 0, 100);
     cat.pettedDuration = Math.max(0, cat.pettedDuration - dt * 1.2);
-    if (cat.pettedDuration <= 0.1) cat.isPurring = false;
+    if (cat.pettedDuration <= 0.1 || (cat.state !== 'INTERACTING' && cat.state !== 'HELD' && cat.state !== 'ON_CAT_BED' && cat.state !== 'CUDDLING_PARTNER')) {
+      cat.isPurring = false;
+    }
     if (cat.stats.overstimulation < 38) cat.tailFlickWarning = false;
   }
 
@@ -381,7 +571,11 @@ export function tickCatAI(
     cat.targetZ = ROOM_LANDMARKS.litterTray.z;
     cat.stateTimer = 8.0;
     emitEmote(cat.profile.id, '💢', '*tummy upset — rushes to litter box!*');
-    soundEngine.playMeow(false);
+    soundEngine.playMeow(false, {
+      sizeScale: cat.profile.visual_config.size_scale,
+      seed: cat.profile.id,
+      mood: 'upset',
+    });
   }
 
   // 4. Held state
@@ -420,10 +614,17 @@ export function tickCatAI(
   ) {
     if (Math.random() < 0.18 * cat.brain.vocalFreq) {
       if (cat.brain.isTrillLeader && cat.stats.trust >= 55) {
-        soundEngine.playTrill();
+        soundEngine.playTrill({
+          sizeScale: cat.profile.visual_config.size_scale,
+          seed: cat.profile.id,
+        });
         emitEmote(cat.profile.id, '🎵', '*soft trill*');
       } else if (cat.brain.vocalKey >= 7) {
-        soundEngine.playMeow(false);
+        soundEngine.playMeow(false, {
+          sizeScale: cat.profile.visual_config.size_scale,
+          seed: cat.profile.id,
+          mood: 'greeting',
+        });
         emitEmote(cat.profile.id, '🎵', '*meow*');
       }
     }
@@ -452,9 +653,30 @@ export function tickCatAI(
     }
 
     case 'USING_LITTER': {
+      // Wait politely outside if another cat is currently inside the litter box!
+      const trayOccupied = ctx.allCats.some(
+        (other) =>
+          other.profile.id !== cat.profile.id &&
+          (other.state === 'USING_LITTER' || other.state === 'STRESSED_DIARRHEA') &&
+          Math.hypot(other.x - ROOM_LANDMARKS.litterTray.x, other.z - ROOM_LANDMARKS.litterTray.z) < 1.1
+      );
+      if (trayOccupied) {
+        cat.y = 0;
+        const waitX = ROOM_LANDMARKS.litterTray.x + 2.1;
+        const waitZ = ROOM_LANDMARKS.litterTray.z - 1.3;
+        const dWait = Math.hypot(cat.x - waitX, cat.z - waitZ);
+        if (dWait > 0.45) {
+          moveToward(cat, waitX, waitZ, 1.35, dt);
+          cat.animState = 'walk';
+        } else {
+          cat.animState = 'sit';
+        }
+        cat.stateTimer = Math.max(cat.stateTimer, 6.0);
+        break;
+      }
       moveToward(cat, ROOM_LANDMARKS.litterTray.x, ROOM_LANDMARKS.litterTray.z, 1.5, dt);
       const d = Math.hypot(cat.x - ROOM_LANDMARKS.litterTray.x, cat.z - ROOM_LANDMARKS.litterTray.z);
-      if (d <= 0.6) {
+      if (d <= 0.65) {
         cat.y = 0.22; // Inside the litter tray!
         cat.animState = cat.stateTimer > 4.2 || cat.stateTimer < 2.0 ? 'dig' : 'hide';
         cat.eyeExpression = 'normal';
@@ -472,6 +694,8 @@ export function tickCatAI(
           cat.stateTimer = 22;
         }
       } else {
+        // Keep full dig/bury duration intact while walking to the litter box!
+        cat.stateTimer = Math.max(cat.stateTimer, 6.0);
         cat.y = 0;
         cat.animState = 'walk';
       }
@@ -481,6 +705,7 @@ export function tickCatAI(
     case 'ON_CAT_BED': {
       const d = Math.hypot(cat.x - cat.targetX, cat.z - cat.targetZ);
       if (d > 0.5) {
+        cat.stateTimer = Math.max(cat.stateTimer, 54);
         cat.y = 0;
         moveToward(cat, cat.targetX, cat.targetZ, 1.35, dt);
         cat.animState = 'walk';
@@ -536,6 +761,8 @@ export function tickCatAI(
       const approachZ = prop.tableZ - 0.85;
       const d = Math.hypot(cat.x - approachX, cat.z - approachZ);
       if (d > 0.55) {
+        // Keep full mischievous buildup timer until arriving at the table!
+        cat.stateTimer = Math.max(cat.stateTimer, 4.0);
         cat.y = 0;
         moveToward(cat, approachX, approachZ, 1.55, dt);
         cat.animState = 'walk';
@@ -556,7 +783,7 @@ export function tickCatAI(
             prop.x = prop.tableX + (Math.random() > 0.5 ? 0.9 : -0.9);
             prop.y = 0.14;
             prop.z = prop.tableZ - 1.35;
-            soundEngine.playSnap();
+            soundEngine.playCrash();
             emitEmote(cat.profile.id, '💥', `*CRASH! knocked the ${prop.label.toLowerCase()} off!*`);
             cat.y = 0;
             cat.mischiefTargetId = null;
@@ -572,17 +799,30 @@ export function tickCatAI(
 
     case 'GROOMING_PARTNER': {
       const partner = ctx.allCats.find((c) => c.profile.id === cat.profile.bonded_partner_id);
-      if (!partner || partner.state === 'HELD' || partner.state === 'FLEEING') {
+      const partnerUnavailable =
+        !partner ||
+        partner.state === 'HELD' ||
+        partner.state === 'FLEEING' ||
+        partner.state === 'OVERSTIMULATED' ||
+        partner.state === 'USING_LITTER' ||
+        partner.state === 'STRESSED_DIARRHEA' ||
+        partner.state === 'EATING' ||
+        partner.state === 'MISCHIEF';
+      if (partnerUnavailable) {
+        cat.y = 0;
         cat.state = 'WATCHING';
         cat.targetX = cat.x;
         cat.targetZ = cat.z;
         cat.stateTimer = 18;
         break;
       }
-      const d = Math.hypot(cat.x - partner.x, cat.z - partner.z);
-      if (d > 1.15) {
+      const sideSign = cat.x < partner.x ? -1 : 1;
+      const groomSpotX = clamp(partner.x + sideSign * 1.45, -7.2, 7.2);
+      const dSpot = Math.hypot(cat.x - groomSpotX, cat.z - partner.z);
+      if (dSpot > 0.42) {
+        cat.stateTimer = Math.max(cat.stateTimer, 7.5);
         cat.y = 0;
-        moveToward(cat, partner.x + (cat.x < partner.x ? -0.85 : 0.85), partner.z, 1.35, dt);
+        moveToward(cat, groomSpotX, partner.z, 1.35, dt);
         cat.animState = 'walk';
       } else {
         cat.y = partner.y;
@@ -603,17 +843,29 @@ export function tickCatAI(
 
     case 'CUDDLING_PARTNER': {
       const partner = ctx.allCats.find((c) => c.profile.id === cat.profile.bonded_partner_id);
-      if (!partner || partner.state === 'HELD' || partner.state === 'FLEEING') {
+      const partnerUnavailable =
+        !partner ||
+        partner.state === 'HELD' ||
+        partner.state === 'FLEEING' ||
+        partner.state === 'OVERSTIMULATED' ||
+        partner.state === 'USING_LITTER' ||
+        partner.state === 'STRESSED_DIARRHEA' ||
+        partner.state === 'EATING' ||
+        partner.state === 'MISCHIEF';
+      if (partnerUnavailable) {
+        cat.y = 0;
         cat.state = 'WATCHING';
         cat.targetX = cat.x;
         cat.targetZ = cat.z;
         cat.stateTimer = 18;
         break;
       }
+      const sideSign = cat.x < partner.x ? -1 : 1;
+      const cuddleSpotX = clamp(partner.x + sideSign * 1.45, -7.2, 7.2);
       const d = Math.hypot(cat.x - partner.x, cat.z - partner.z);
-      if (d > 1.25) {
+      if (d > 1.75) {
         cat.y = 0;
-        moveToward(cat, partner.x + (cat.x < partner.x ? -0.9 : 0.9), partner.z, 1.3, dt);
+        moveToward(cat, cuddleSpotX, partner.z, 1.3, dt);
         cat.animState = 'walk';
       } else {
         cat.y = partner.y;
@@ -646,7 +898,8 @@ export function tickCatAI(
 
     case 'HIDING': {
       cat.y = 0;
-      moveToward(cat, ROOM_LANDMARKS.hideTable.x, ROOM_LANDMARKS.hideTable.z, 1.4, dt);
+      const hideSpot = getHideSpotForCat(cat, ctx.allCats);
+      moveToward(cat, hideSpot.x, hideSpot.z, 1.4, dt);
       cat.animState = 'hide';
       cat.eyeExpression = cat.stats.stress > 34 ? 'wide_scared' : 'normal';
       cat.isPurring = false;
@@ -714,11 +967,20 @@ export function tickCatAI(
         break;
       }
       const slotIdx = ctx.allCats.findIndex((c) => c.profile.id === cat.profile.id);
-      const eatOffsetX = ctx.allCats.length > 1 ? (slotIdx === 0 ? -1.15 : 1.15) : 0;
+      // Sit strictly outside minBowlDist (0.92) so resolveRoomCollisions never deadlocks solo or paired cats!
+      const eatOffsetX = ctx.allCats.length > 1 ? (slotIdx % 2 === 0 ? -1.12 : 1.12) : 1.05;
       const eatTargetX = foodObj.x + eatOffsetX;
-      moveToward(cat, eatTargetX, foodObj.z, 1.5, dt);
       const d = Math.hypot(cat.x - eatTargetX, cat.z - foodObj.z);
-      if (d < 0.6) {
+      const dBowl = Math.hypot(cat.x - foodObj.x, cat.z - foodObj.z);
+      if (d > 0.35 && dBowl > 1.32) {
+        moveToward(cat, eatTargetX, foodObj.z, 1.5, dt);
+      }
+      if (d < 0.6 || dBowl <= 1.32) {
+        cat.vx = 0;
+        cat.vz = 0;
+        if (Math.abs(foodObj.x - cat.x) > 0.15) {
+          cat.facing = foodObj.x >= cat.x ? 1 : -1;
+        }
         cat.animState = 'eat';
         cat.eyeExpression = 'normal';
         const food = FOOD_CATALOG.find((f) => f.id === foodObj.foodId);
@@ -737,7 +999,16 @@ export function tickCatAI(
           emitEmote(cat.profile.id, '💛', '*loves having company at mealtime!*');
         }
         if (cat.stats.hunger < 14 || cat.stateTimer <= 0) {
-          foodObj.active = false;
+          // Don't empty the bowl out from under a bonded partner who is still eating!
+          const partnerStillEating = ctx.allCats.some(
+            (other) =>
+              other.profile.id !== cat.profile.id &&
+              other.state === 'EATING' &&
+              other.stats.hunger >= 18
+          );
+          if (!partnerStillEating) {
+            foodObj.active = false;
+          }
           emitEmote(
             cat.profile.id,
             food?.catnipEffect ? '✨' : '🐾',
@@ -760,9 +1031,32 @@ export function tickCatAI(
 
     case 'PLAYING': {
       cat.y = 0;
+
+      // If the player is actively waving a hand wand/laser, let applyWandWave own movement & pose
+      // cleanly without 10Hz AI ticks fighting or flickering the animation!
+      if (ctx.activeHandToy) {
+        if (cat.brain.isWobblyCH) {
+          cat.wobblePhase += dt * 11;
+        }
+        if (cat.stateTimer <= 0) {
+          cat.state = 'WATCHING';
+          cat.targetX = cat.x;
+          cat.targetZ = cat.z;
+          cat.stateTimer = 18;
+        }
+        break;
+      }
+
       if (puzzleObj && Math.hypot(cat.x - puzzleObj.x, cat.z - puzzleObj.z) < 6.0) {
-        moveToward(cat, puzzleObj.x, puzzleObj.z, 1.45, dt);
-        if (Math.hypot(cat.x - puzzleObj.x, cat.z - puzzleObj.z) < 0.9) {
+        const slot = getPlaySlotAround(puzzleObj.x, puzzleObj.z, cat, ctx.allCats, 1.05);
+        const dSlot = Math.hypot(cat.x - slot.x, cat.z - slot.z);
+        if (dSlot > 0.35) {
+          moveToward(cat, slot.x, slot.z, 1.45, dt);
+        }
+        if (Math.hypot(cat.x - puzzleObj.x, cat.z - puzzleObj.z) < 1.35) {
+          if (Math.abs(puzzleObj.x - cat.x) > 0.25) {
+            cat.facing = puzzleObj.x >= cat.x ? 1 : -1;
+          }
           cat.animState = 'play';
           const smartEnough =
             cat.brain.intelligence >= 7 ||
@@ -813,11 +1107,22 @@ export function tickCatAI(
           cat.stateTimer = 20;
           break;
         }
-        moveToward(cat, ballObj.x, ballObj.z, 2.5 * Math.min(1.25, cat.brain.playDrive), dt);
-        cat.animState = dBall < 1.0 ? 'play' : dBall < 2.8 ? 'pounce' : 'walk';
-        if (dBall < 0.85) {
-          ballObj.vx = (Math.random() - 0.5) * 4.2;
-          ballObj.vz = (Math.random() - 0.5) * 4.2;
+        const slot = getPlaySlotAround(ballObj.x, ballObj.z, cat, ctx.allCats, 1.0);
+        const dSlot = Math.hypot(cat.x - slot.x, cat.z - slot.z);
+        if (dSlot > 0.32) {
+          moveToward(cat, slot.x, slot.z, 2.35 * Math.min(1.22, cat.brain.playDrive), dt);
+        } else if (Math.abs(ballObj.x - cat.x) > 0.25) {
+          cat.facing = ballObj.x >= cat.x ? 1 : -1;
+        }
+        cat.animState = dBall < 1.35 ? 'play' : dBall < 2.9 ? 'pounce' : 'walk';
+        if (dBall < 1.2 && Math.hypot(ballObj.vx ?? 0, ballObj.vz ?? 0) < 1.6) {
+          // Bat the ball cleanly away from the cat (no chaotic jitter!)
+          const awayX = ballObj.x - cat.x;
+          const awayZ = ballObj.z - cat.z;
+          const awayLen = Math.hypot(awayX, awayZ) || 1;
+          const spread = (Math.random() - 0.5) * 1.4;
+          ballObj.vx = clamp((awayX / awayLen) * 3.2 + spread, -4.2, 4.2);
+          ballObj.vz = clamp((awayZ / awayLen) * 2.6 + (Math.random() - 0.5) * 1.2, -3.5, 3.5);
           cat.stats.trust = clamp(cat.stats.trust + 1.1 * trustMult, 0, 100);
           emitEmote(
             cat.profile.id,
@@ -835,10 +1140,11 @@ export function tickCatAI(
       }
 
       if (tunnelObj && Math.hypot(cat.x - tunnelObj.x, cat.z - tunnelObj.z) < 5.0) {
-        moveToward(cat, tunnelObj.x, tunnelObj.z, 1.8, dt);
+        const slot = getPlaySlotAround(tunnelObj.x, tunnelObj.z, cat, ctx.allCats, 0.95);
+        moveToward(cat, slot.x, slot.z, 1.8, dt);
         const dtun = Math.hypot(cat.x - tunnelObj.x, cat.z - tunnelObj.z);
-        cat.animState = dtun < 0.8 ? 'hide' : 'walk';
-        if (dtun < 0.8 && Math.random() < 0.35 * dt) {
+        cat.animState = dtun < 1.15 ? 'hide' : 'walk';
+        if (dtun < 1.15 && Math.random() < 0.35 * dt) {
           emitEmote(cat.profile.id, '👀', '*peeks playfully from tunnel!*');
         }
         if (cat.stateTimer <= 0) {
@@ -924,7 +1230,10 @@ export function tickCatAI(
           cat.targetX = puzzleObj ? puzzleObj.x : ROOM_LANDMARKS.bedRight.x - 1.5;
           cat.targetZ = puzzleObj ? puzzleObj.z : ROOM_LANDMARKS.bedRight.z - 2.0;
           cat.stateTimer = 7.0;
-          soundEngine.playTrill();
+          soundEngine.playTrill({
+            sizeScale: cat.profile.visual_config.size_scale,
+            seed: cat.profile.id,
+          });
           emitEmote(cat.profile.id, '🎵', '*soft trill — glances toward spot*');
         } else {
           cat.state = 'WATCHING';
@@ -1012,17 +1321,24 @@ export function tickCatAI(
         const standingProps = mischiefProps.filter((p) => !p.knocked);
         const warmth = cat.brain.approachBias + cat.stats.trust / 90;
 
-        // Autonomous Cat Bed nap (extra cozy for senior cats!)
+        // Autonomous Cat Bed nap (picks an UNOCCUPIED bed so cats never sleep on top of each other!)
         if (
           cat.stats.energy < 46 ||
           (cat.brain.isSeniorGentle && Math.random() < 0.55) ||
           (cat.profile.personalities.includes('ultra_lazy') && Math.random() < 0.7)
         ) {
-          const bed = Math.random() < 0.5 ? ROOM_LANDMARKS.bedLeft : ROOM_LANDMARKS.bedRight;
-          cat.state = 'ON_CAT_BED';
-          cat.targetX = bed.x;
-          cat.targetZ = bed.z;
-          cat.stateTimer = 55;
+          const bed = pickAvailableBed(cat, ctx.allCats);
+          if (bed) {
+            cat.state = 'ON_CAT_BED';
+            cat.targetX = bed.x;
+            cat.targetZ = bed.z;
+            cat.stateTimer = 55;
+          } else {
+            cat.state = 'SLEEPING';
+            cat.targetX = clamp(cat.x, -5.5, 5.5);
+            cat.targetZ = clamp(cat.z, 5.2, 9.6);
+            cat.stateTimer = 42;
+          }
         }
         // Window & catio lovers periodically stroll to the sunny back window
         else if (cat.brain.isWindowLover && Math.random() < 0.36) {
@@ -1051,16 +1367,16 @@ export function tickCatAI(
           cat.targetZ = clamp(player.z + 3.0, 3.5, 12.0);
           cat.stateTimer = 7.0;
         } else if (Math.random() < 0.25) {
-          // Occasional calm wander or hop onto a cat bed
-          if (Math.random() < 0.45) {
-            const bed = Math.random() < 0.5 ? ROOM_LANDMARKS.bedLeft : ROOM_LANDMARKS.bedRight;
+          // Occasional calm wander or hop onto an unoccupied cat bed
+          const freeBed = Math.random() < 0.45 ? pickAvailableBed(cat, ctx.allCats) : null;
+          if (freeBed) {
             cat.state = 'ON_CAT_BED';
-            cat.targetX = bed.x;
-            cat.targetZ = bed.z;
+            cat.targetX = freeBed.x;
+            cat.targetZ = freeBed.z;
             cat.stateTimer = 50;
           } else {
-            cat.targetX = clamp(cat.x + (Math.random() - 0.5) * 3.0, -7.0, 7.0);
-            cat.targetZ = clamp(cat.z + (Math.random() - 0.5) * 2.4, 5.2, 12.0);
+            cat.targetX = clamp(cat.x + (Math.random() - 0.5) * 3.0, -6.6, 6.6);
+            cat.targetZ = clamp(cat.z + (Math.random() - 0.5) * 2.4, 5.0, 10.2);
             cat.stateTimer = 22 + Math.random() * 16;
           }
         } else {
@@ -1096,7 +1412,7 @@ function moveToward(
   if (cat.brain.isWobblyCH) {
     cat.wobblePhase += dt * 11.5;
   }
-  if (Math.abs(dx) > 0.05) {
+  if (Math.abs(dx) > 0.28) {
     cat.facing = dx >= 0 ? 1 : -1;
   }
 }
@@ -1109,6 +1425,35 @@ export function applyPetGesture(
   emitEmote: (catId: string, symbol: string, caption?: string) => void
 ): void {
   if (cat.state === 'FLEEING' || cat.state === 'STRESSED_DIARRHEA') return;
+  if (cat.state === 'USING_LITTER') {
+    if (Math.random() < 1.2 * dt) {
+      emitEmote(cat.profile.id, '🐾', '*give them privacy in the litter box!*');
+    }
+    return;
+  }
+  if (cat.state === 'OVERSTIMULATED') {
+    cat.isBeingPetted = false;
+    cat.isPurring = false;
+    if (Math.random() < 1.4 * dt) {
+      emitEmote(cat.profile.id, '〰️', '*needs a moment of personal space*');
+    }
+    return;
+  }
+
+  // Visually impaired cats startle gently if touched without calling softly (Space) first!
+  if (
+    cat.brain.isVisuallyImpaired &&
+    cat.stats.trust < 55 &&
+    !cat.isBeingPetted &&
+    Date.now() > (cat.heardVoiceUntil ?? 0)
+  ) {
+    cat.stats.stress = clamp(cat.stats.stress + 8 * dt, 0, 100);
+    cat.eyeExpression = 'wide_scared';
+    if (Math.random() < 2.0 * dt) {
+      emitEmote(cat.profile.id, '🔊', '*startled — press Space to call gently first!*');
+    }
+    return;
+  }
 
   const needsWarmup =
     cat.state === 'HIDING' ||
@@ -1127,10 +1472,14 @@ export function applyPetGesture(
     return;
   }
 
+  const keepElevation = cat.state === 'ON_CAT_BED' || cat.state === 'HELD';
+  if (!keepElevation) cat.y = 0;
   cat.isBeingPetted = true;
   cat.pettedDuration += dt;
-  cat.state = 'INTERACTING';
-  cat.stateTimer = 14;
+  if (cat.state !== 'HELD' && cat.state !== 'ON_CAT_BED') {
+    cat.state = 'INTERACTING';
+    cat.stateTimer = 14;
+  }
 
   const trustMult = cat.brain.trustGainMult * (cat.socialBuffActive ? 1.35 : 1.0);
   const deepTrustUnlocked = cat.stats.trust >= (cat.profile.trust_thresholds?.deep ?? 80);
@@ -1212,7 +1561,10 @@ export function applyPetGesture(
       cat.animState = 'belly_up';
     }
     if (justStartedPurring || Math.random() < 0.35 * dt) {
-      soundEngine.playPurr();
+      soundEngine.playPurr({
+        sizeScale: cat.profile.visual_config.size_scale,
+        seed: cat.profile.id,
+      });
       if (!justStartedPurring && cat.brain.isHappyDrooler && Math.random() < 0.48) {
         emitEmote(cat.profile.id, '💧', '*happy purr-drool!*');
       } else {
@@ -1262,10 +1614,17 @@ export function applyPetGesture(
     cat.stateTimer = 5.0;
 
     if (cat.brain.isPlayBitey) {
-      soundEngine.playMeow(false);
+      soundEngine.playMeow(false, {
+        sizeScale: cat.profile.visual_config.size_scale,
+        seed: cat.profile.id,
+        mood: 'playful',
+      });
       emitEmote(cat.profile.id, '💢', '*cheeky play-nip!*');
     } else if (cat.brain.isSpicy || cat.brain.aggressionBias > 0.6) {
-      soundEngine.playHiss();
+      soundEngine.playHiss({
+        sizeScale: cat.profile.visual_config.size_scale,
+        seed: cat.profile.id,
+      });
       cat.stats.trust = clamp(cat.stats.trust - 4.5, 0, 100);
       emitEmote(cat.profile.id, '💢', '*HISS! swats hand away*');
     } else if (cat.brain.isAbruptBoundary) {
@@ -1280,6 +1639,15 @@ export function applyFastDartReaction(
   cat: CatRuntimeEntity,
   emitEmote: (catId: string, symbol: string, caption?: string) => void
 ): void {
+  if (
+    cat.state === 'HELD' ||
+    cat.state === 'STRESSED_DIARRHEA' ||
+    cat.state === 'USING_LITTER' ||
+    cat.state === 'FLEEING' ||
+    cat.state === 'HIDING'
+  ) {
+    return;
+  }
   if (cat.brain.startleRadius < 2.3 || cat.stats.trust > 75) return;
   cat.stats.stress = clamp(cat.stats.stress + 16, 0, 100);
   cat.stats.trust = clamp(cat.stats.trust - 3.0, 0, 100);
@@ -1297,6 +1665,18 @@ export function evaluatePickupAttempt(
   cat: CatRuntimeEntity,
   emitEmote: (catId: string, symbol: string, caption?: string) => void
 ): boolean {
+  if (
+    cat.state === 'HELD' ||
+    cat.state === 'STRESSED_DIARRHEA' ||
+    cat.state === 'USING_LITTER' ||
+    cat.state === 'FLEEING'
+  ) {
+    return false;
+  }
+  if (cat.state === 'OVERSTIMULATED') {
+    emitEmote(cat.profile.id, '〰️', '*too overstimulated to be held right now*');
+    return false;
+  }
   const hatesPickup = cat.profile.personalities.includes('pickup_hater');
   const comfortScore =
     cat.brain.pickupTolerance * 45 +
@@ -1325,7 +1705,10 @@ export function evaluatePickupAttempt(
   cat.targetZ = ROOM_LANDMARKS.hideTable.z;
   cat.stateTimer = 4.0;
   if (cat.brain.aggressionBias > 0.35) {
-    soundEngine.playHiss();
+    soundEngine.playHiss({
+      sizeScale: cat.profile.visual_config.size_scale,
+      seed: cat.profile.id,
+    });
     emitEmote(cat.profile.id, '💢', '*squirms & protests pickup!*');
   } else {
     emitEmote(cat.profile.id, '💨', '*wiggles down — not ready to be held*');
@@ -1338,6 +1721,14 @@ export function applyHandFeed(
   foodId: FoodId,
   emitEmote: (catId: string, symbol: string, caption?: string) => void
 ): boolean {
+  if (
+    cat.state === 'STRESSED_DIARRHEA' ||
+    cat.state === 'USING_LITTER' ||
+    cat.state === 'FLEEING'
+  ) {
+    emitEmote(cat.profile.id, '🐾', '*busy right now — try setting food in the bowl*');
+    return false;
+  }
   if (cat.stats.stress > 60) {
     emitEmote(cat.profile.id, '😰', '*too stressed to eat right now*');
     return false;
@@ -1362,10 +1753,15 @@ export function applyHandFeed(
     0,
     100
   );
+  cat.mischiefTargetId = null;
+  if (cat.state !== 'HELD' && cat.state !== 'ON_CAT_BED') {
+    cat.y = 0;
+    cat.state = 'INTERACTING';
+    cat.stateTimer = 6.0;
+  }
   cat.animState = food.catnipEffect ? 'belly_up' : 'eat';
   cat.eyeExpression = food.catnipEffect ? 'half_closed_happy' : 'normal';
-  cat.state = 'INTERACTING';
-  cat.stateTimer = 6.0;
+  soundEngine.playEatCrunch(foodId === 'wet_pate' || foodId === 'tuna_puree' || foodId === 'goat_milk');
   emitEmote(
     cat.profile.id,
     food.catnipEffect ? '✨' : '🐾',
@@ -1399,10 +1795,12 @@ export function triggerSnapCall(
       continue;
     }
     if (cat.brain.isVisuallyImpaired) {
+      cat.heardVoiceUntil = Date.now() + 18_000;
       cat.stats.stress = clamp(cat.stats.stress - 6, 0, 100);
       cat.facing = player.x >= cat.x ? 1 : -1;
       emitEmote(cat.profile.id, '🎵', '*hears your gentle voice & turns toward you*');
       if (cat.stats.trust >= 25 || cat.brain.approachBias > 0.2) {
+        cat.y = 0;
         cat.state = 'APPROACHING';
         cat.targetX = clamp(player.x, -7.5, 7.5);
         cat.targetZ = clamp(player.z + 2.8, 3.0, 13.0);
@@ -1416,7 +1814,11 @@ export function triggerSnapCall(
       cat.targetX = clamp(player.x + (Math.random() - 0.5) * 1.2, -7.5, 7.5);
       cat.targetZ = clamp(player.z + 2.8, 3.0, 13.0);
       cat.stateTimer = 7.0;
-      soundEngine.playMeow(cat.brain.vocalKey >= 7);
+      soundEngine.playMeow(cat.brain.vocalKey >= 7, {
+        sizeScale: cat.profile.visual_config.size_scale,
+        seed: cat.profile.id,
+        mood: 'greeting',
+      });
       emitEmote(cat.profile.id, '🎵', '*perks up & walks over*');
     } else if (cat.state === 'HIDING' && player.crouching) {
       cat.stateTimer = Math.min(cat.stateTimer, 4.0);
@@ -1439,6 +1841,8 @@ export function applyWandWave(
       cat.state === 'HELD' ||
       cat.state === 'STRESSED_DIARRHEA' ||
       cat.state === 'USING_LITTER' ||
+      cat.state === 'OVERSTIMULATED' ||
+      cat.state === 'FLEEING' ||
       cat.stats.stress > 65
     ) {
       continue;
@@ -1455,10 +1859,29 @@ export function applyWandWave(
 
     if (cat.brain.playDrive > 0.5 && cat.stats.energy > 15) {
       cat.y = 0;
+      cat.isPurring = false;
       cat.state = 'PLAYING';
       cat.stateTimer = 3.0;
-      moveToward(cat, wandX, wandZ, (toyKind === 'laser' ? 2.8 : 2.3) * Math.min(1.3, cat.brain.playDrive), dt);
-      if (dist < 1.5) {
+      // Each cat aims for its own angled pounce slot around the wand/laser so multiple cats
+      // encircle the toy realistically instead of stacking on top of each other!
+      const slot = getPlaySlotAround(wandX, wandZ, cat, cats, 1.15);
+      cat.targetX = slot.x;
+      cat.targetZ = slot.z;
+      const distToSlot = Math.hypot(cat.x - slot.x, cat.z - slot.z);
+
+      if (distToSlot > 0.35 && dist > 1.05) {
+        moveToward(cat, slot.x, slot.z, (toyKind === 'laser' ? 2.65 : 2.2) * Math.min(1.25, cat.brain.playDrive), dt);
+      } else {
+        cat.vx = 0;
+        cat.vz = 0;
+        // Face toward the wand with a generous deadzone so sprites never flicker left/right!
+        if (Math.abs(wandX - cat.x) > 0.3) {
+          cat.facing = wandX >= cat.x ? 1 : -1;
+        }
+      }
+
+      // Smooth pose hysteresis (no rapid walk/pounce/play flickering at boundary distances!)
+      if (dist < 1.75 || distToSlot <= 0.45) {
         cat.animState = 'play';
         const trustMult = cat.brain.trustGainMult * (cat.socialBuffActive ? 1.35 : 1.0);
         const favId: ToyId = toyKind === 'laser' ? 'laser_pointer' : 'feather_wand';
@@ -1472,7 +1895,7 @@ export function applyWandWave(
             toyKind === 'laser' ? '*pounces at the red dot!*' : '*bats at the feathers!*'
           );
         }
-      } else if (dist < 3.6) {
+      } else if (dist < 3.4) {
         cat.animState = 'pounce';
       } else {
         cat.animState = 'walk';

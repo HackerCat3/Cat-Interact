@@ -1,4 +1,4 @@
-# PurrHaven — MEOW Cat Rescue Interactive Shelter
+# Cat Interact — MEOW Cat Rescue Interactive Shelter
 
 A Vite + React + TypeScript pixel-art cat shelter simulator automatically synced with **MEOW Cat Rescue (Kirkland, WA)**. Every real adoptable cat is automatically imported, resized by age, paired with their bonded companion, and simulated according to their exact personality, medical/special needs, and Core Keys inside a pixelated 3D first-person interaction room.
 

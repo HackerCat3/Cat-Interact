@@ -17,7 +17,6 @@ import { DigitalShelterGrid } from './components/shelter/DigitalShelterGrid';
 import { CatProfilePage } from './components/shelter/CatProfilePage';
 import { InteractiveRoomPage } from './components/room/InteractiveRoomPage';
 import { RescueIntakeForm } from './components/admin/RescueIntakeForm';
-import { PixelAuditBench } from './components/admin/PixelAuditBench';
 
 const AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000; // Check MEOW Cat Rescue every 5 minutes automatically
 
@@ -80,7 +79,7 @@ function AppShell() {
                 =^.^=
               </span>
               <div>
-                <div className="brand-title">PurrHaven</div>
+                <div className="brand-title">Cat Interact</div>
                 <div className="brand-sub">MEOW Cat Rescue Interactive Shelter</div>
               </div>
             </Link>
@@ -201,10 +200,6 @@ function AppShell() {
                   onForceMeowSync={() => runLiveSync(true)}
                 />
               }
-            />
-            <Route
-              path="/pixel-audit"
-              element={<PixelAuditBench cats={cats} />}
             />
             <Route
               path="*"

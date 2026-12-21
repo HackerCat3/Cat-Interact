@@ -13,9 +13,11 @@ import { rgbToHex } from '../../engine/spriteCompositor';
 import {
   analyzeCatPixels,
   applyMaskBrushStroke,
+  getContainedImageNormPoint,
   prepareCatPhotoSession,
   refineNeuralCatMask,
   renderPixelatedCatFromSession,
+  resetSessionMask,
   type OutlineStyle,
   type PixelatedCatResult,
   type PreparedCatSession,
@@ -49,7 +51,6 @@ export function PhotoColorAnalyzer({
   onToggleUseCutout,
 }: PhotoColorAnalyzerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const sourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const sessionRef = useRef<PreparedCatSession | null>(null);
   const lastFileRef = useRef<File | undefined>(undefined);
   const brushingRef = useRef(false);
@@ -67,22 +68,6 @@ export function PhotoColorAnalyzer({
   const [pickedFeedback, setPickedFeedback] = useState<string | null>(null);
   const [progressText, setProgressText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  const cacheEyedropperSource = (previewUrl: string) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      const c = document.createElement('canvas');
-      c.width = 200;
-      c.height = 200;
-      const ctx = c.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(img, 0, 0, 200, 200);
-        sourceCanvasRef.current = c;
-      }
-    };
-    img.src = previewUrl;
-  };
 
   const reRenderFromSession = (overrides?: {
     grid?: 24 | 32 | 48 | 64;
@@ -122,7 +107,6 @@ export function PhotoColorAnalyzer({
       });
       sessionRef.current = session;
       if (opts?.file !== undefined) lastFileRef.current = opts.file;
-      cacheEyedropperSource(session.previewDataUrl);
       const res = renderPixelatedCatFromSession(session, {
         gridSize,
         paletteColors,
@@ -144,15 +128,18 @@ export function PhotoColorAnalyzer({
   };
 
   const handleEyedropperClick = (e: React.MouseEvent<HTMLImageElement>) => {
-    const hidden = sourceCanvasRef.current;
-    if (!hidden) return;
-    const ctx = hidden.getContext('2d');
-    if (!ctx) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const px = Math.max(0, Math.min(199, Math.floor(((e.clientX - rect.left) / rect.width) * 200)));
-    const py = Math.max(0, Math.min(199, Math.floor(((e.clientY - rect.top) / rect.height) * 200)));
-    const d = ctx.getImageData(px, py, 1, 1).data;
-    const hex = rgbToHex({ r: d[0], g: d[1], b: d[2] });
+    const session = sessionRef.current;
+    if (!session) return;
+    const pt = getContainedImageNormPoint(e.clientX, e.clientY, e.currentTarget);
+    if (!pt) return;
+    const px = Math.max(0, Math.min(session.width - 1, Math.floor(pt.nx * session.width)));
+    const py = Math.max(0, Math.min(session.height - 1, Math.floor(pt.ny * session.height)));
+    const idx = (py * session.width + px) * 4;
+    const hex = rgbToHex({
+      r: session.originalRgba[idx],
+      g: session.originalRgba[idx + 1],
+      b: session.originalRgba[idx + 2],
+    });
     onPickHex?.(pickTarget, hex);
     const label =
       pickTarget === 'primary_hex' ? 'Primary Coat' : pickTarget === 'secondary_hex' ? 'Secondary' : 'Eye Color';
@@ -162,10 +149,9 @@ export function PhotoColorAnalyzer({
   const paintCutoutAtPointer = (e: React.PointerEvent<HTMLImageElement>) => {
     const session = sessionRef.current;
     if (!session || tool === 'eyedropper') return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const normX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const normY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    applyMaskBrushStroke(session, normX, normY, brushRadius, tool === 'keep');
+    const pt = getContainedImageNormPoint(e.clientX, e.clientY, e.currentTarget);
+    if (!pt) return;
+    applyMaskBrushStroke(session, pt.nx, pt.ny, brushRadius, tool === 'keep');
     reRenderFromSession();
   };
 
@@ -173,9 +159,10 @@ export function PhotoColorAnalyzer({
     setSingleSubjectOnly(nextSingle);
     const session = sessionRef.current;
     if (!session || !session.usedNeuralAI) return;
+    session.alphaMatte.set(session.initialAlphaMatte);
     const nextMask = refineNeuralCatMask(
       session.originalRgba,
-      session.alphaMatte,
+      session.initialAlphaMatte,
       session.width,
       session.height,
       nextSingle
@@ -463,7 +450,7 @@ export function PhotoColorAnalyzer({
                 onClick={() => {
                   const s = sessionRef.current;
                   if (s) {
-                    s.catMask = new Uint8Array(s.initialCatMask);
+                    resetSessionMask(s);
                     reRenderFromSession();
                   }
                 }}
@@ -662,6 +649,12 @@ export function PhotoColorAnalyzer({
                       if (s) {
                         const alg = analyzeCatPixels(s.originalRgba, s.width, s.height, next);
                         s.catMask = new Uint8Array(alg.catMask);
+                        s.initialCatMask = new Uint8Array(alg.catMask);
+                        for (let i = 0; i < alg.catMask.length; i++) {
+                          const a = alg.catMask[i] ? 255 : 0;
+                          s.alphaMatte[i] = a;
+                          s.initialAlphaMatte[i] = a;
+                        }
                         reRenderFromSession({ tol: next });
                       }
                     }}

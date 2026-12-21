@@ -8,13 +8,15 @@ import {
 } from '../engine/catProfileAdapter';
 import { getBundledMeowCats, getBundledMeowSyncedAt } from '../data/starterCats';
 
-const STORAGE_KEY = 'purrhaven_meow_roster_v3';
+const STORAGE_KEY = 'cat_interact_meow_roster_v3';
+const LEGACY_STORAGE_KEY = 'purrhaven_meow_roster_v3';
 
 export interface StoredRosterState {
   meowCats: CatProfile[];
   manualCats: CatProfile[];
   overrides: Record<string, Partial<CatProfile>>;
   knownMeowIds: string[];
+  dismissedMeowIds?: string[];
   lastSyncedAt: string;
 }
 
@@ -66,7 +68,9 @@ export function getProxiedPhotoUrl(url: string | null | undefined): string | nul
 function readStoredState(): StoredRosterState | null {
   if (typeof window === 'undefined' || !window.localStorage) return null;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredRosterState;
     if (!parsed || !Array.isArray(parsed.meowCats)) return null;
@@ -77,6 +81,7 @@ function readStoredState(): StoredRosterState | null {
       knownMeowIds: Array.isArray(parsed.knownMeowIds)
         ? parsed.knownMeowIds
         : parsed.meowCats.map((c) => c.id),
+      dismissedMeowIds: Array.isArray(parsed.dismissedMeowIds) ? parsed.dismissedMeowIds : [],
       lastSyncedAt: parsed.lastSyncedAt ?? new Date().toISOString(),
     };
   } catch {
@@ -125,18 +130,24 @@ export function reconcileMeowRoster(
   const prevKnown = new Set(previousState?.knownMeowIds ?? []);
   const hadPriorSync = Boolean(previousState && previousState.knownMeowIds.length > 0);
   const incomingIds = new Set(incomingMeowCats.map((c) => c.id));
+  // Keep dismissed IDs that are still listed upstream so deleted MEOW cats stay dismissed across syncs
+  const prevDismissed = new Set(previousState?.dismissedMeowIds ?? []);
+  const activeDismissedIds = [...prevDismissed].filter((id) => incomingIds.has(id));
+  const dismissedSet = new Set(activeDismissedIds);
+
+  const visibleIncomingMeow = incomingMeowCats.filter((c) => !dismissedSet.has(c.id));
 
   const newlyAdded = hadPriorSync
-    ? incomingMeowCats.filter((c) => !prevKnown.has(c.id))
+    ? visibleIncomingMeow.filter((c) => !prevKnown.has(c.id))
     : [];
   const adoptedCount = hadPriorSync
     ? [...prevKnown].filter((id) => !incomingIds.has(id)).length
     : 0;
 
   const prevOverrides = previousState?.overrides ?? {};
-  // Clean overrides for cats no longer on MEOW Cat Rescue
+  // Clean overrides for cats no longer on MEOW Cat Rescue or dismissed
   const activeOverrides: Record<string, Partial<CatProfile>> = {};
-  for (const cat of incomingMeowCats) {
+  for (const cat of visibleIncomingMeow) {
     if (prevOverrides[cat.id]) {
       activeOverrides[cat.id] = prevOverrides[cat.id];
     }
@@ -144,14 +155,15 @@ export function reconcileMeowRoster(
 
   const manualCats = previousState?.manualCats ?? [];
   const nextState: StoredRosterState = {
-    meowCats: incomingMeowCats,
+    meowCats: visibleIncomingMeow,
     manualCats,
     overrides: activeOverrides,
     knownMeowIds: incomingMeowCats.map((c) => c.id),
+    dismissedMeowIds: activeDismissedIds,
     lastSyncedAt: syncedAt,
   };
 
-  const mergedMeow = incomingMeowCats.map((cat) => mergeOverride(cat, activeOverrides[cat.id]));
+  const mergedMeow = visibleIncomingMeow.map((cat) => mergeOverride(cat, activeOverrides[cat.id]));
   const mergedCats = [...mergedMeow, ...manualCats];
 
   return { nextState, mergedCats, newlyAdded, adoptedCount };
@@ -224,6 +236,33 @@ export async function syncMeowRescueCats(force = false): Promise<MeowSyncResult>
   };
 }
 
+function unlinkAnyPartnerPointingTo(
+  stored: StoredRosterState,
+  targetId: string,
+  exceptCatId?: string | null
+): void {
+  for (const cat of stored.manualCats) {
+    if (cat.id !== exceptCatId && cat.bonded_partner_id === targetId) {
+      cat.bonded_partner_id = null;
+      cat.bonded_role = null;
+    }
+  }
+  for (const baseMeow of stored.meowCats) {
+    if (baseMeow.id === exceptCatId) continue;
+    const effectivePartner =
+      stored.overrides[baseMeow.id] && 'bonded_partner_id' in stored.overrides[baseMeow.id]
+        ? stored.overrides[baseMeow.id].bonded_partner_id
+        : baseMeow.bonded_partner_id;
+    if (effectivePartner === targetId) {
+      stored.overrides[baseMeow.id] = {
+        ...(stored.overrides[baseMeow.id] ?? {}),
+        bonded_partner_id: null,
+        bonded_role: null,
+      };
+    }
+  }
+}
+
 export async function upsertManualCat(
   input: Omit<CatProfile, 'id' | 'created_at'> & { id?: string }
 ): Promise<{ cat: CatProfile }> {
@@ -232,6 +271,7 @@ export async function upsertManualCat(
     manualCats: [],
     overrides: {},
     knownMeowIds: getBundledMeowCats().map((c) => c.id),
+    dismissedMeowIds: [],
     lastSyncedAt: getBundledMeowSyncedAt(),
   };
 
@@ -247,10 +287,14 @@ export async function upsertManualCat(
       : `manual-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
 
   const isExistingMeow = stored.meowCats.some((c) => c.id === id);
+  const cleanPartnerId =
+    input.bonded_partner_id && input.bonded_partner_id !== id ? input.bonded_partner_id : null;
 
   const savedCat: CatProfile = {
     ...input,
     id,
+    bonded_partner_id: cleanPartnerId,
+    bonded_role: cleanPartnerId ? input.bonded_role : null,
     age_months: ageMonths,
     life_stage: lifeStage,
     source: isExistingMeow ? 'meow_rescue' : 'manual',
@@ -262,6 +306,9 @@ export async function upsertManualCat(
     created_at: new Date().toISOString(),
   };
 
+  // Unlink any previous partner whose bonded_partner_id pointed to this cat (prevents stale/3-way links!)
+  unlinkAnyPartnerPointingTo(stored, id, cleanPartnerId);
+
   if (isExistingMeow) {
     stored.overrides[id] = savedCat;
   } else {
@@ -270,9 +317,12 @@ export async function upsertManualCat(
     else stored.manualCats.unshift(savedCat);
   }
 
-  // Keep bidirectional bonded partner links consistent across MEOW + manual cats
+  // Keep bidirectional bonded partner links consistent across MEOW + manual cats (strict 1-to-1)
   if (savedCat.bonded_partner_id) {
     const pid = savedCat.bonded_partner_id;
+    // Also unlink anyone else who was previously bonded to the new partner `pid`
+    unlinkAnyPartnerPointingTo(stored, pid, id);
+
     const mirrorRole =
       savedCat.bonded_role === 'calm_anchor'
         ? 'shy_follower'
@@ -340,16 +390,62 @@ export function saveCatVisualOverride(
 export async function deleteCat(catId: string): Promise<void> {
   const stored = readStoredState();
   if (!stored) return;
+  const wasMeowCat =
+    stored.meowCats.some((c) => c.id === catId) || stored.knownMeowIds.includes(catId);
+  if (wasMeowCat) {
+    const dismissed = new Set(stored.dismissedMeowIds ?? []);
+    dismissed.add(catId);
+    stored.dismissedMeowIds = [...dismissed];
+  }
   stored.manualCats = stored.manualCats.filter((c) => c.id !== catId);
   stored.meowCats = stored.meowCats.filter((c) => c.id !== catId);
   delete stored.overrides[catId];
+  // Never leave a dangling bonded_partner_id pointing to a deleted cat!
+  unlinkAnyPartnerPointingTo(stored, catId);
   writeStoredState(stored);
 }
 
 export function readPhotoFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
+    reader.onload = () => {
+      const rawUrl = String(reader.result);
+      if (typeof document === 'undefined' || typeof Image === 'undefined') {
+        resolve(rawUrl);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxDim = 720;
+          const natW = img.naturalWidth || maxDim;
+          const natH = img.naturalHeight || maxDim;
+          // Compress large camera photos so localStorage never hits QuotaExceededError
+          if (Math.max(natW, natH) <= maxDim && rawUrl.length <= 260_000) {
+            resolve(rawUrl);
+            return;
+          }
+          const scale = Math.min(1, maxDim / Math.max(natW, natH));
+          const w = Math.max(64, Math.round(natW * scale));
+          const h = Math.max(64, Math.round(natH * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(rawUrl);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          const compressed = canvas.toDataURL('image/jpeg', 0.85);
+          resolve(compressed.length < rawUrl.length ? compressed : rawUrl);
+        } catch {
+          resolve(rawUrl);
+        }
+      };
+      img.onerror = () => resolve(rawUrl);
+      img.src = rawUrl;
+    };
     reader.onerror = () => reject(reader.error ?? new Error('Failed to read image file'));
     reader.readAsDataURL(file);
   });

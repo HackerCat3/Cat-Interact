@@ -13,9 +13,11 @@ import { buildModularSpriteLayers, SPRITE_SIZE } from '../../assets/sprites/pixe
 import {
   applyHandFeed,
   applyPetGesture,
+  applyWandWave,
   createCatRuntimeEntity,
   createInitialMischiefProps,
   evaluatePickupAttempt,
+  resolveRoomCollisions,
   ROOM_LANDMARKS,
   tickCatAI,
   triggerSnapCall,
@@ -572,11 +574,31 @@ describe('Exact Cat-Only Pixelator (Cat Isolation, Eye Extraction & Zero BG Blee
     const edgeIdx = (50 * 100 + 73) * 4;
     expect(decontam[edgeIdx + 1]).toBeLessThan(40); // green fringe completely neutralized!
 
-    // 5. Interactive Keep/Erase mask brush modifies mask cleanly
+    // 5. Clinging beige blanket corner on dark cat gets trimmed while preserving core black cat!
+    const blanketImg = makeImg((x, y) => {
+      const inCat = ((x - 45) / 28) ** 2 + ((y - 52) / 36) ** 2 <= 1;
+      if (y >= 76 && x >= 56) return [205, 198, 186]; // beige quilted blanket across bottom-right
+      if (inCat) return [20, 19, 22]; // black cat
+      return [202, 196, 184]; // beige blanket exterior
+    });
+    const blanketAlpha = new Uint8Array(100 * 100);
+    for (let y = 0; y < 100; y++) {
+      for (let x = 0; x < 100; x++) {
+        const inCat = ((x - 45) / 28) ** 2 + ((y - 52) / 36) ** 2 <= 1;
+        const clingingWedge = y >= 78 && y <= 99 && x >= 58 && x <= 74;
+        blanketAlpha[y * 100 + x] = inCat || clingingWedge ? 255 : 0;
+      }
+    }
+    const trimmedBlanket = refineNeuralCatMask(blanketImg, blanketAlpha, 100, 100, true);
+    expect(trimmedBlanket[92 * 100 + 68]).toBe(0); // clinging beige blanket wedge trimmed!
+    expect(trimmedBlanket[52 * 100 + 45]).toBe(1); // core black cat preserved!
+
+    // 6. Interactive Keep/Erase mask brush modifies mask cleanly
     const mockSession: PreparedCatSession = {
       width: 100,
       height: 100,
       originalRgba: fringeImg,
+      initialAlphaMatte: new Uint8Array(fringeAlpha),
       alphaMatte: fringeAlpha,
       initialCatMask: new Uint8Array(fringeMask),
       catMask: new Uint8Array(fringeMask),
@@ -614,5 +636,83 @@ describe('Exact Cat-Only Pixelator (Cat Isolation, Eye Extraction & Zero BG Blee
       100
     );
     expect(calico.pattern_type).toBe('blotchy_calico');
+  });
+});
+
+describe('Realistic Multi-Cat Separation, Obstacle Avoidance & Anti-Glitch Play', () => {
+  const noopEmote = () => {};
+  const meowCats = getBundledMeowCats();
+  const byName = new Map(meowCats.map((c) => [c.name, c]));
+
+  it('prevents two playful cats chasing the same wand from stacking on top of each other or glitch-flipping', () => {
+    const mario = createCatRuntimeEntity(byName.get('Mario')!, 0);
+    const luigi = createCatRuntimeEntity(byName.get('Luigi')!, 1);
+    mario.stats.stress = 5;
+    luigi.stats.stress = 5;
+    mario.stats.energy = 90;
+    luigi.stats.energy = 90;
+
+    const cats = [mario, luigi];
+    const floorObjects = [
+      { kind: 'food_bowl' as const, id: 'main-bowl', x: ROOM_LANDMARKS.foodBowl.x, z: ROOM_LANDMARKS.foodBowl.z, active: false },
+    ];
+
+    let marioFlips = 0;
+    let luigiFlips = 0;
+    let prevMarioFacing = mario.facing;
+    let prevLuigiFacing = luigi.facing;
+
+    for (let i = 0; i < 60; i++) {
+      applyWandWave(cats, 0.2, 7.2, 1.5, 0.1, noopEmote, 'wand');
+      for (const c of cats) {
+        tickCatAI(
+          c,
+          {
+            player: { x: 0, z: 2.0, yaw: 0, crouching: false, speed: 0 },
+            allCats: cats,
+            floorObjects,
+            activeHandToy: { kind: 'wand', x: 0.2, z: 7.2, speed: 1.5 },
+            emitEmote: noopEmote,
+          },
+          0.1
+        );
+      }
+      resolveRoomCollisions(cats, floorObjects, 0.1);
+      if (mario.facing !== prevMarioFacing) {
+        marioFlips++;
+        prevMarioFacing = mario.facing;
+      }
+      if (luigi.facing !== prevLuigiFacing) {
+        luigiFlips++;
+        prevLuigiFacing = luigi.facing;
+      }
+    }
+
+    const finalDist = Math.hypot(mario.x - luigi.x, mario.z - luigi.z);
+    expect(finalDist).toBeGreaterThanOrEqual(1.65);
+    expect(marioFlips).toBeLessThanOrEqual(3);
+    expect(luigiFlips).toBeLessThanOrEqual(3);
+  });
+
+  it('separates overlapping cats and keeps them off solid obstacles like the food bowl and pantry', () => {
+    const dewey = createCatRuntimeEntity(byName.get('Dewey')!, 0);
+    const louie = createCatRuntimeEntity(byName.get('Louie')!, 1);
+    // Force both cats onto the exact same point inside the food bowl
+    dewey.x = ROOM_LANDMARKS.foodBowl.x;
+    dewey.z = ROOM_LANDMARKS.foodBowl.z;
+    louie.x = ROOM_LANDMARKS.foodBowl.x;
+    louie.z = ROOM_LANDMARKS.foodBowl.z;
+
+    const floorObjects = [
+      { kind: 'food_bowl' as const, id: 'main-bowl', x: ROOM_LANDMARKS.foodBowl.x, z: ROOM_LANDMARKS.foodBowl.z, active: false },
+    ];
+
+    for (let i = 0; i < 15; i++) {
+      resolveRoomCollisions([dewey, louie], floorObjects, 0.1);
+    }
+
+    expect(Math.hypot(dewey.x - louie.x, dewey.z - louie.z)).toBeGreaterThanOrEqual(1.85);
+    expect(Math.hypot(dewey.x - ROOM_LANDMARKS.foodBowl.x, dewey.z - ROOM_LANDMARKS.foodBowl.z)).toBeGreaterThanOrEqual(0.88);
+    expect(Math.hypot(louie.x - ROOM_LANDMARKS.foodBowl.x, louie.z - ROOM_LANDMARKS.foodBowl.z)).toBeGreaterThanOrEqual(0.88);
   });
 });

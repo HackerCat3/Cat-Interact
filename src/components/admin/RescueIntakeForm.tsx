@@ -120,6 +120,7 @@ export function RescueIntakeForm({
   const [name, setName] = useState('');
   const [sex, setSex] = useState<CatSex>('female');
   const [ageMonths, setAgeMonths] = useState(18);
+  const [ageInput, setAgeInput] = useState('18');
   const [breed, setBreed] = useState('Domestic Short Hair');
   const [bio, setBio] = useState('');
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
@@ -155,12 +156,51 @@ export function RescueIntakeForm({
 
   const lifeStage = getAgeLifeStage(ageMonths);
 
-  // Populate form when editing an existing cat
+  const loadedEditIdRef = useRef<string | null>(null);
+
+  const clearFields = () => {
+    setName('');
+    setSex('female');
+    setAgeMonths(18);
+    setAgeInput('18');
+    setBreed('Domestic Short Hair');
+    setBio('');
+    setPhotoUrl(null);
+    setPendingPhotoFile(null);
+    setBondedPartnerId('');
+    setBondedRole('');
+    setVisual(DEFAULT_VISUAL);
+    setKeyIntelligence(6);
+    setKeyEnergy(6);
+    setKeyHealth(8);
+    setKeyVocal(5);
+    setKeyNeediness(5);
+    setStressGi(false);
+    setSpecialNeeds([]);
+    setCareNotes([]);
+    setSelectedTraits(['shy_gentle', 'curious_explorer']);
+    setFavFoods(['wet_pate']);
+    setFavToys(['feather_wand']);
+    setLikedZones(['chin', 'head', 'back']);
+    setDislikedZones(['paws']);
+    setNameError(null);
+  };
+
+  // Populate form when switching to edit a cat, and reset cleanly when returning from edit -> new mode
   useEffect(() => {
-    if (!editingCat) return;
+    if (!editingCat) {
+      if (loadedEditIdRef.current !== null) {
+        loadedEditIdRef.current = null;
+        clearFields();
+      }
+      return;
+    }
+    if (loadedEditIdRef.current === editingCat.id) return;
+    loadedEditIdRef.current = editingCat.id;
     setName(editingCat.name);
     setSex(editingCat.sex);
     setAgeMonths(editingCat.age_months);
+    setAgeInput(String(editingCat.age_months));
     setBreed(editingCat.breed_description);
     setBio(editingCat.bio);
     setPhotoUrl(editingCat.photo_url);
@@ -185,37 +225,30 @@ export function RescueIntakeForm({
   }, [editingCat]);
 
   const resetForm = () => {
+    loadedEditIdRef.current = null;
     setSearchParams({});
-    setName('');
-    setSex('female');
-    setAgeMonths(18);
-    setBreed('Domestic Short Hair');
-    setBio('');
-    setPhotoUrl(null);
-    setPendingPhotoFile(null);
-    setBondedPartnerId('');
-    setBondedRole('');
-    setVisual(DEFAULT_VISUAL);
-    setKeyIntelligence(6);
-    setKeyEnergy(6);
-    setKeyHealth(8);
-    setKeyVocal(5);
-    setKeyNeediness(5);
-    setStressGi(false);
-    setSpecialNeeds([]);
-    setCareNotes([]);
-    setSelectedTraits(['shy_gentle', 'curious_explorer']);
-    setFavFoods(['wet_pate']);
-    setFavToys(['feather_wand']);
-    setLikedZones(['chin', 'head', 'back']);
-    setDislikedZones(['paws']);
-    setNameError(null);
+    clearFields();
   };
 
-  const handleAgeChange = (nextAge: number) => {
-    const safeAge = Math.max(1, Math.min(300, Number(nextAge) || 1));
+  const handleAgeInputChange = (raw: string) => {
+    setAgeInput(raw);
+    const parsed = parseInt(raw, 10);
+    if (!Number.isNaN(parsed) && parsed >= 1) {
+      const safeAge = Math.max(1, Math.min(300, parsed));
+      setAgeMonths(safeAge);
+      // Automatically resize cat sprite based on their real age!
+      setVisual((prev) => ({
+        ...prev,
+        size_scale: computeAgeSizeScale(safeAge, prev.base_body),
+      }));
+    }
+  };
+
+  const handleAgeInputBlur = () => {
+    const parsed = parseInt(ageInput, 10);
+    const safeAge = Number.isNaN(parsed) ? 1 : Math.max(1, Math.min(300, parsed));
     setAgeMonths(safeAge);
-    // Automatically resize cat sprite based on their real age!
+    setAgeInput(String(safeAge));
     setVisual((prev) => ({
       ...prev,
       size_scale: computeAgeSizeScale(safeAge, prev.base_body),
@@ -450,6 +483,7 @@ export function RescueIntakeForm({
           <fieldset className="form-section">
             <legend>1. Exact Cat-Only AI Pixelator &amp; Coat Visuals</legend>
             <PhotoColorAnalyzer
+              key={editingCat?.id ?? 'new'}
               visual={visual}
               onAnalyzed={handlePhotoAnalyzed}
               onPickHex={(target, hex) => setVisual((prev) => ({ ...prev, [target]: hex }))}
@@ -598,8 +632,9 @@ export function RescueIntakeForm({
                   type="number"
                   min={1}
                   max={300}
-                  value={ageMonths}
-                  onChange={(e) => handleAgeChange(Number(e.target.value))}
+                  value={ageInput}
+                  onChange={(e) => handleAgeInputChange(e.target.value)}
+                  onBlur={handleAgeInputBlur}
                 />
               </div>
             </div>
@@ -637,7 +672,7 @@ export function RescueIntakeForm({
                 rows={4}
                 value={bio}
                 onChange={(e) => setBio(e.target.value)}
-                placeholder="Paste any rescue bio — PurrHaven automatically infers CH wobble, anxiety care, social eating, senior comfort, Keys, and traits!"
+                placeholder="Paste any rescue bio — Cat Interact automatically infers CH wobble, anxiety care, social eating, senior comfort, Keys, and traits!"
               />
             </div>
 

@@ -11,14 +11,17 @@ import {
   applyHandFeed,
   applyPetGesture,
   applyWandWave,
+  compileCatBrain,
   createCatRuntimeEntity,
   createInitialMischiefProps,
   evaluatePickupAttempt,
+  resolveRoomCollisions,
   ROOM_LANDMARKS,
   setCatCaption,
   tickCatAI,
   triggerSnapCall,
   type ActiveFloorObject,
+  type ActiveHandToyState,
   type PlayerRoomState,
   type RoomMischiefProp,
 } from '../../engine/behaviorEngine';
@@ -145,6 +148,8 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
   const toyBoxOpenRef = useRef(false);
   const draggingRef = useRef<DragItem>(null);
   const activeHandToyRef = useRef<'wand' | 'laser' | null>(null);
+  const handToyWorldRef = useRef<{ x: number; z: number; speed: number; updatedAt: number } | null>(null);
+  const handToyTrailRef = useRef<{ x: number; y: number }[]>([]);
   const hoveredKindRef = useRef<string | null>(null);
   const cutoutCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
 
@@ -164,11 +169,22 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
 
   const [hudCats, setHudCats] = useState<CatRuntimeEntity[]>([]);
   const [crouching, setCrouching] = useState(false);
-  const [muted, setMuted] = useState(false);
+  const [muted, setMuted] = useState(() => soundEngine.isMuted());
   const [ambiance, setAmbiance] = useState<RoomAmbiance>('morning');
   const ambianceRef = useRef<RoomAmbiance>('morning');
+  const [activeHandToy, setActiveHandToy] = useState<'wand' | 'laser' | null>(null);
   const [hoverHint, setHoverHint] = useState<string | null>(null);
   const [cursorStyle, setCursorStyle] = useState<string>('default');
+
+  const setHandToy = useCallback((next: 'wand' | 'laser' | null) => {
+    activeHandToyRef.current = next;
+    setActiveHandToy(next);
+    if (!next) {
+      handToyWorldRef.current = null;
+      handToyTrailRef.current = [];
+      setCursorStyle('default');
+    }
+  }, []);
 
   useEffect(() => {
     ambianceRef.current = ambiance;
@@ -199,14 +215,32 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
     }
   }, []);
 
+  const roomKey = profiles.map((p) => p.id).join('|');
+  const initializedRoomKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
+    if (initializedRoomKeyRef.current === roomKey) {
+      // Same room & cats: refresh profile metadata & compiled brain in place without resetting room or cat runtime state
+      const byId = new Map(profiles.map((p) => [p.id, p]));
+      for (const entity of catsRef.current) {
+        const updated = byId.get(entity.profile.id);
+        if (updated) {
+          entity.profile = updated;
+          entity.brain = compileCatBrain(updated);
+        }
+      }
+      return;
+    }
+
+    initializedRoomKeyRef.current = roomKey;
     catsRef.current = profiles.map((p, idx) => createCatRuntimeEntity(p, idx));
     playerRef.current = { x: 0, z: 2.0, yaw: 0, crouching: false, speed: 0 };
+    setCrouching(false);
     walkTargetRef.current = null;
     cupboardOpenRef.current = false;
     toyBoxOpenRef.current = false;
     draggingRef.current = null;
-    activeHandToyRef.current = null;
+    setHandToy(null);
     mischiefPropsRef.current = createInitialMischiefProps();
     floorObjectsRef.current = [
       {
@@ -219,11 +253,12 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
     ];
     emotesRef.current = [];
     setHudCats([...catsRef.current]);
-  }, [profiles]);
+  }, [profiles, roomKey, setHandToy]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      soundEngine.unlock();
       const code = e.code;
       keysRef.current.add(code);
       walkTargetRef.current = null;
@@ -241,17 +276,31 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
         cupboardOpenRef.current = false;
         toyBoxOpenRef.current = false;
         draggingRef.current = null;
-        activeHandToyRef.current = null;
+        setHandToy(null);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       keysRef.current.delete(e.code);
     };
+    const onBlur = () => {
+      keysRef.current.clear();
+      walkTargetRef.current = null;
+      joyVecRef.current = { vx: 0, vy: 0 };
+      pointerStateRef.current.down = false;
+      pointerStateRef.current.targetCatId = null;
+      draggingRef.current = null;
+      gestureRef.current.reset();
+      for (const c of catsRef.current) {
+        c.isBeingPetted = false;
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
     };
   }, [emitEmote]);
 
@@ -450,11 +499,32 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
         }
       }
 
-      // 3. 10Hz AI & Bonded Dynamics
+      // 3. 10Hz AI, Bonded Dynamics, Smooth Hand-Toy Play & Collision Separation
       aiAccumulator += dt;
       while (aiAccumulator >= 0.1) {
         aiAccumulator -= 0.1;
         updateBondedDynamics(catsRef.current, p.x, p.z, 0.1, emitEmote);
+
+        const toyKind = activeHandToyRef.current;
+        const toyPt = handToyWorldRef.current;
+        const activeToyState: ActiveHandToyState | null =
+          toyKind && toyPt && performance.now() - toyPt.updatedAt < 4500
+            ? { kind: toyKind, x: toyPt.x, z: toyPt.z, speed: toyPt.speed }
+            : null;
+
+        if (activeToyState && toyPt) {
+          applyWandWave(
+            catsRef.current,
+            activeToyState.x,
+            activeToyState.z,
+            activeToyState.speed,
+            0.1,
+            emitEmote,
+            activeToyState.kind
+          );
+          toyPt.speed *= 0.68;
+        }
+
         for (const cat of catsRef.current) {
           tickCatAI(
             cat,
@@ -463,6 +533,7 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
               allCats: catsRef.current,
               floorObjects: floorObjectsRef.current,
               mischiefProps: mischiefPropsRef.current,
+              activeHandToy: activeToyState,
               emitEmote,
             },
             0.1
@@ -471,6 +542,9 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
             cat.isBeingPetted = false;
           }
         }
+
+        // Enforce realistic personal-space separation & solid furniture boundaries every tick!
+        resolveRoomCollisions(catsRef.current, floorObjectsRef.current, 0.1);
       }
 
       animFrameClock += dt;
@@ -622,8 +696,9 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
           });
 
           // --- DEPTH-SORTED FLOOR OBJECTS, BOWL, KNOCKED PROPS & CRISP 30x30 CATS ---
-          type DrawItem = { depth: number; draw: () => void };
+          type DrawItem = { depth: number; tieKey: number; draw: () => void };
           const drawQueue: DrawItem[] = [];
+          let nextTieKey = 0;
           const catOverlays: {
             cat: CatRuntimeEntity;
             sx: number;
@@ -636,6 +711,7 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
           const bowlPt = worldToRoomScreen(ROOM_LANDMARKS.foodBowl.x, 0, ROOM_LANDMARKS.foodBowl.z, vp, w, h);
           drawQueue.push({
             depth: ROOM_LANDMARKS.foodBowl.z,
+            tieKey: nextTieKey++,
             draw: () => {
               const isDrop = draggingRef.current?.kind === 'food' && hoveredKindRef.current === 'bowl';
               const bw = Math.max(38, Math.round(bowlPt.scaleFactor * 0.3));
@@ -688,6 +764,7 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
             const propPt = worldToRoomScreen(prop.x, 0, prop.z, vp, w, h);
             drawQueue.push({
               depth: prop.z,
+              tieKey: nextTieKey++,
               draw: () => {
                 const isHov = hoveredKindRef.current === `mischief_prop:${prop.id}`;
                 const sz = Math.max(20, Math.round(propPt.scaleFactor * 0.16));
@@ -736,6 +813,7 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
               });
               drawQueue.push({
                 depth: obj.z,
+                tieKey: nextTieKey++,
                 draw: () =>
                   drawToyIcon(
                     ctx,
@@ -761,6 +839,7 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
               });
               drawQueue.push({
                 depth: obj.z,
+                tieKey: nextTieKey++,
                 draw: () => {
                   ctx.save();
                   ctx.fillStyle = 'rgba(36, 22, 14, 0.24)';
@@ -796,6 +875,7 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
               });
               drawQueue.push({
                 depth: obj.z,
+                tieKey: nextTieKey++,
                 draw: () =>
                   drawToyIcon(
                     ctx,
@@ -821,8 +901,8 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
             const pt = worldToRoomScreen(cat.x, cat.y, cat.z, vp, w, h);
 
             const ageScale = Math.max(0.54, Math.min(1.16, cat.profile.visual_config.size_scale || 1));
-            const desiredCssPx = Math.max(60, Math.min(270, pt.scaleFactor * 0.96 * ageScale));
-            const physPixelScale = Math.max(2, Math.round((desiredCssPx * dpr) / SPRITE_SIZE));
+            const desiredCssPx = Math.max(36, Math.min(270, pt.scaleFactor * 0.96 * ageScale));
+            const physPixelScale = Math.max(1, Math.round((desiredCssPx * dpr) / SPRITE_SIZE));
             const physSize = physPixelScale * SPRITE_SIZE;
             const cssSize = physSize / dpr;
 
@@ -854,6 +934,7 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
 
             drawQueue.push({
               depth: pt.depth,
+              tieKey: 1000 + catsRef.current.indexOf(cat),
               draw: () => {
                 // Soft warm contact shadow grounding the cat naturally on the floorboards/rug
                 ctx.save();
@@ -903,8 +984,8 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
             });
           }
 
-          // Back-to-front depth sort (farther objects drawn first)
-          drawQueue.sort((a, b) => b.depth - a.depth);
+          // Deterministic back-to-front depth sort (prevents z-fighting flicker when cats/toys share Z!)
+          drawQueue.sort((a, b) => (b.depth - a.depth) || (a.tieKey - b.tieKey));
           for (const item of drawQueue) item.draw();
 
           // Crisp readable nameplates, emotes & speech captions on top of the pixel world
@@ -1057,34 +1138,67 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
 
           propHitsRef.current = nextHits;
 
-          // Held cat cradled in foreground (exact integer multiple of 30x30 physical pixels!)
+          // Held cat cradled in foreground (respects exact pixelated cutout + age size_scale!)
           const heldCat = catsRef.current.find((c) => c.state === 'HELD');
           if (heldCat) {
-            const heldSprite = getCompositedCatSprite(
+            const heldCutoutUrl =
+              heldCat.profile.visual_config.use_pixelated_cutout &&
+              heldCat.profile.visual_config.pixelated_cutout_url
+                ? heldCat.profile.visual_config.pixelated_cutout_url
+                : null;
+            let heldSource: CanvasImageSource = getCompositedCatSprite(
               heldCat.profile.visual_config,
               heldCat.animState,
               heldCat.eyeExpression,
               heldCat.animFrame
             );
-            const heldPhysScale = Math.max(4, Math.round((240 * dpr) / SPRITE_SIZE));
+            if (heldCutoutUrl) {
+              let cached = cutoutCacheRef.current.get(heldCutoutUrl);
+              if (!cached) {
+                cached = new Image();
+                cached.src = heldCutoutUrl;
+                cutoutCacheRef.current.set(heldCutoutUrl, cached);
+              }
+              if (cached.complete && cached.naturalWidth > 0) {
+                heldSource = cached;
+              }
+            }
+            const heldAgeScale = Math.max(0.54, Math.min(1.16, heldCat.profile.visual_config.size_scale || 1));
+            const heldPhysScale = Math.max(2, Math.round((240 * heldAgeScale * dpr) / SPRITE_SIZE));
             const heldPhysSize = heldPhysScale * SPRITE_SIZE;
             const heldPhysLeft = Math.round(w * 0.5 * dpr - heldPhysSize * 0.5);
             const heldPhysTop = Math.round(h * dpr - heldPhysSize * 0.88);
             ctx.save();
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(heldSprite, heldPhysLeft, heldPhysTop, heldPhysSize, heldPhysSize);
+            ctx.drawImage(heldSource, heldPhysLeft, heldPhysTop, heldPhysSize, heldPhysSize);
             ctx.restore();
-            ctx.fillStyle = 'rgba(28, 21, 18, 0.78)';
-            ctx.font = '600 11px JetBrains Mono, monospace';
+            const holdLabel = `Holding ${heldCat.profile.name} — click floor to set down`;
+            ctx.font = '600 11.5px JetBrains Mono, monospace';
             ctx.textAlign = 'center';
-            ctx.fillText(`Holding ${heldCat.profile.name} — click floor to set down`, w * 0.5, h - 46);
+            const lw = ctx.measureText(holdLabel).width + 20;
+            ctx.fillStyle = 'rgba(255, 250, 240, 0.94)';
+            ctx.strokeStyle = '#251d1a';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.roundRect(w * 0.5 - lw / 2, h - 62, lw, 24, 8);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#251d1a';
+            ctx.fillText(holdLabel, w * 0.5, h - 46);
           }
 
-          // Active Hand Toy (Feather Wand OR Red Dot Laser!) or Dragged Item
+          // Active Hand Toy (Feather Wand OR Red Dot Laser!) with smooth pixel motion trail
           const ptr = pointerStateRef.current;
           const activeDrag = draggingRef.current;
           if (activeHandToyRef.current === 'wand') {
+            const trail = handToyTrailRef.current;
+            for (let ti = 0; ti < trail.length; ti++) {
+              const frac = (ti + 1) / Math.max(1, trail.length);
+              ctx.fillStyle = `rgba(255, 198, 108, ${frac * 0.45})`;
+              const sz = Math.max(3, Math.round(frac * 7));
+              ctx.fillRect(Math.round(trail[ti].x - sz / 2), Math.round(trail[ti].y + 8 - sz / 2), sz, sz);
+            }
             ctx.strokeStyle = '#5db7de';
             ctx.lineWidth = 4;
             ctx.beginPath();
@@ -1102,6 +1216,14 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
             ctx.ellipse(ptr.x + Math.sin(now * 0.01) * 7, ptr.y + 12, 11, 6, 0.3, 0, Math.PI * 2);
             ctx.fill();
           } else if (activeHandToyRef.current === 'laser') {
+            const trail = handToyTrailRef.current;
+            for (let ti = 0; ti < trail.length; ti++) {
+              const frac = (ti + 1) / Math.max(1, trail.length);
+              ctx.fillStyle = `rgba(255, 68, 68, ${frac * 0.38})`;
+              ctx.beginPath();
+              ctx.arc(trail[ti].x, trail[ti].y, 2 + frac * 4, 0, Math.PI * 2);
+              ctx.fill();
+            }
             // Glowing red laser dot + faint beam!
             ctx.strokeStyle = 'rgba(255, 50, 50, 0.22)';
             ctx.lineWidth = 2;
@@ -1109,9 +1231,10 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
             ctx.moveTo(w * 0.84, h * 0.96);
             ctx.lineTo(ptr.x, ptr.y);
             ctx.stroke();
-            ctx.fillStyle = 'rgba(255, 40, 40, 0.35)';
+            const pulseR = 11 + Math.sin(now * 0.016) * 2.5;
+            ctx.fillStyle = 'rgba(255, 40, 40, 0.32)';
             ctx.beginPath();
-            ctx.arc(ptr.x, ptr.y, 12, 0, Math.PI * 2);
+            ctx.arc(ptr.x, ptr.y, pulseR, 0, Math.PI * 2);
             ctx.fill();
             ctx.fillStyle = '#ff2a2a';
             ctx.beginPath();
@@ -1158,6 +1281,27 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
   const findPropAt = (x: number, y: number): InteractiveHit | undefined =>
     propHitsRef.current.find((h) => x >= h.left && x <= h.right && y >= h.top && y <= h.bottom);
 
+  const findTrayPropAt = (x: number, y: number): InteractiveHit | undefined =>
+    propHitsRef.current.find(
+      (h) =>
+        (h.kind === 'shelf_food' || h.kind === 'box_toy') &&
+        x >= h.left &&
+        x <= h.right &&
+        y >= h.top &&
+        y <= h.bottom
+    );
+
+  const findWorldPropAt = (x: number, y: number): InteractiveHit | undefined =>
+    propHitsRef.current.find(
+      (h) =>
+        h.kind !== 'shelf_food' &&
+        h.kind !== 'box_toy' &&
+        x >= h.left &&
+        x <= h.right &&
+        y >= h.top &&
+        y <= h.bottom
+    );
+
   const findCatAt = (x: number, y: number): ScreenCatHit | undefined =>
     catHitsRef.current.find(
       (h) =>
@@ -1168,8 +1312,9 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
     );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    soundEngine.unlock();
     if (e.button === 2) {
-      activeHandToyRef.current = null;
+      setHandToy(null);
       draggingRef.current = null;
       cupboardOpenRef.current = false;
       toyBoxOpenRef.current = false;
@@ -1205,8 +1350,46 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
       return;
     }
 
-    // 1. Direct manipulation props, food shelves, toy chest, knocked-over mischief props
-    const hitProp = findPropAt(x, y);
+    // Priority 1: Open overlay UI tray items (food shelf & toy chest render on top of everything)
+    const trayProp = findTrayPropAt(x, y);
+    if (trayProp) {
+      if (trayProp.kind === 'shelf_food' && trayProp.id) {
+        setHandToy(null);
+        draggingRef.current = { kind: 'food', foodId: trayProp.id as FoodId };
+        setCursorStyle('grabbing');
+        return;
+      }
+      if (trayProp.kind === 'box_toy' && trayProp.id) {
+        const tid = trayProp.id as ToyId;
+        if (tid === 'feather_wand' || tid === 'laser_pointer') {
+          setHandToy(tid === 'laser_pointer' ? 'laser' : 'wand');
+          toyBoxOpenRef.current = false;
+          soundEngine.playToySound(tid);
+          draggingRef.current = null;
+          setHoverHint(
+            tid === 'laser_pointer'
+              ? 'Aim Red Dot Laser with your mouse · Right-click or Esc to put away'
+              : 'Wave Feather Wand with your mouse · Right-click or Esc to put away'
+          );
+        } else {
+          setHandToy(null);
+          draggingRef.current = { kind: 'toy', toyId: tid };
+          setCursorStyle('grabbing');
+        }
+        return;
+      }
+    }
+
+    // Priority 2: Cats (so a cat standing near the pantry, bowl, or tunnel can always be petted/picked up!)
+    const hitCat = findCatAt(x, y);
+    if (hitCat) {
+      ptr.targetCatId = hitCat.cat.profile.id;
+      gestureRef.current.beginPress(hitCat.cat.profile.id, x, y, now);
+      return;
+    }
+
+    // Priority 3: Room/floor props (knocked mischief props, floor toys, pantry, toy basket)
+    const hitProp = findWorldPropAt(x, y);
     if (hitProp) {
       if (hitProp.kind === 'mischief_prop' && hitProp.id) {
         const mp = mischiefPropsRef.current.find((m) => m.id === hitProp.id);
@@ -1215,61 +1398,37 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
           mp.x = mp.tableX;
           mp.y = mp.tableY;
           mp.z = mp.tableZ;
-          soundEngine.playChime();
+          soundEngine.playSoftPlace();
           setHoverHint(`Put ${mp.label} back on the table!`);
         }
         return;
       }
-      if (hitProp.kind === 'shelf_food' && hitProp.id) {
-        activeHandToyRef.current = null;
-        draggingRef.current = { kind: 'food', foodId: hitProp.id as FoodId };
-        setCursorStyle('grabbing');
-        return;
-      }
-      if (hitProp.kind === 'box_toy' && hitProp.id) {
-        const tid = hitProp.id as ToyId;
-        if (tid === 'feather_wand' || tid === 'laser_pointer') {
-          activeHandToyRef.current = tid === 'laser_pointer' ? 'laser' : 'wand';
-          toyBoxOpenRef.current = false;
-          draggingRef.current = null;
-          setHoverHint(
-            tid === 'laser_pointer'
-              ? 'Aim Red Dot Laser with your mouse · Right-click or click Toy Box to put away'
-              : 'Wave Feather Wand with your mouse · Right-click or click Toy Box to put away'
-          );
-        } else {
-          activeHandToyRef.current = null;
-          draggingRef.current = { kind: 'toy', toyId: tid };
-          setCursorStyle('grabbing');
-        }
-        return;
-      }
       if (hitProp.kind === 'floor_ball') {
-        activeHandToyRef.current = null;
+        setHandToy(null);
         draggingRef.current = { kind: 'toy', toyId: 'rolling_ball' };
         setCursorStyle('grabbing');
         return;
       }
       if (hitProp.kind === 'floor_mouse') {
-        activeHandToyRef.current = null;
+        setHandToy(null);
         draggingRef.current = { kind: 'toy', toyId: 'catnip_mouse' };
         setCursorStyle('grabbing');
         return;
       }
       if (hitProp.kind === 'floor_puzzle') {
-        activeHandToyRef.current = null;
+        setHandToy(null);
         draggingRef.current = { kind: 'toy', toyId: 'leaf_puzzle' };
         setCursorStyle('grabbing');
         return;
       }
       if (hitProp.kind === 'floor_maze') {
-        activeHandToyRef.current = null;
+        setHandToy(null);
         draggingRef.current = { kind: 'toy', toyId: 'treat_maze' };
         setCursorStyle('grabbing');
         return;
       }
       if (hitProp.kind === 'floor_tunnel') {
-        activeHandToyRef.current = null;
+        setHandToy(null);
         draggingRef.current = { kind: 'toy', toyId: 'crinkle_tunnel' };
         setCursorStyle('grabbing');
         return;
@@ -1281,21 +1440,13 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
       }
       if (hitProp.kind === 'toybox') {
         if (activeHandToyRef.current) {
-          activeHandToyRef.current = null;
+          setHandToy(null);
           return;
         }
         toyBoxOpenRef.current = !toyBoxOpenRef.current;
         if (toyBoxOpenRef.current) cupboardOpenRef.current = false;
         return;
       }
-    }
-
-    // 2. Cats
-    const hitCat = findCatAt(x, y);
-    if (hitCat) {
-      ptr.targetCatId = hitCat.cat.profile.id;
-      gestureRef.current.beginPress(hitCat.cat.profile.id, x, y, now);
-      return;
     }
 
     ptr.targetCatId = null;
@@ -1317,17 +1468,18 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
     ptr.x = x;
     ptr.y = y;
 
-    const hitProp = findPropAt(x, y);
+    const trayProp = findTrayPropAt(x, y);
+    const worldProp = findWorldPropAt(x, y);
     const hitCat = findCatAt(x, y);
 
     if (draggingRef.current) {
-      hoveredKindRef.current = hitProp?.kind ?? null;
+      hoveredKindRef.current = worldProp?.kind ?? null;
       setCursorStyle('grabbing');
       if (draggingRef.current.kind === 'food') {
         setHoverHint(
           hitCat
             ? `Release to hand-feed ${hitCat.cat.profile.name}`
-            : hitProp?.kind === 'bowl'
+            : worldProp?.kind === 'bowl'
               ? 'Release to pour into the 3D Food Bowl'
               : 'Drag onto the Floor Bowl or directly over a cat'
         );
@@ -1339,38 +1491,35 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
 
     if (activeHandToyRef.current) {
       setCursorStyle('none');
+      handToyTrailRef.current.push({ x, y });
+      if (handToyTrailRef.current.length > 9) handToyTrailRef.current.shift();
       const floorPt = screenToFloor(x, y, e.currentTarget.clientWidth, e.currentTarget.clientHeight);
       const speed = Math.hypot(dx, dy) * 0.08;
       if (floorPt) {
-        applyWandWave(
-          catsRef.current,
-          floorPt.x,
-          floorPt.z,
+        handToyWorldRef.current = {
+          x: floorPt.x,
+          z: floorPt.z,
           speed,
-          Math.min(0.05, moveDt),
-          emitEmote,
-          activeHandToyRef.current
-        );
+          updatedAt: now,
+        };
       }
       return;
     }
 
-    if (hitProp) {
-      hoveredKindRef.current = hitProp.id ? `${hitProp.kind}:${hitProp.id}` : hitProp.kind;
-      setCursorStyle(
-        hitProp.kind.startsWith('shelf_') ||
-          hitProp.kind.startsWith('box_') ||
-          hitProp.kind.startsWith('floor_')
-          ? 'grab'
-          : 'pointer'
-      );
-      setHoverHint(hitProp.label);
+    if (trayProp) {
+      hoveredKindRef.current = trayProp.id ? `${trayProp.kind}:${trayProp.id}` : trayProp.kind;
+      setCursorStyle('grab');
+      setHoverHint(trayProp.label);
     } else if (hitCat) {
       hoveredKindRef.current = null;
       setCursorStyle(ptr.down ? 'grabbing' : 'pointer');
       setHoverHint(
         `${hitCat.cat.profile.name} — drag gently to stroke, wiggle on chin/ears to scratch, hold 0.6s + lift to pick up`
       );
+    } else if (worldProp) {
+      hoveredKindRef.current = worldProp.id ? `${worldProp.kind}:${worldProp.id}` : worldProp.kind;
+      setCursorStyle(worldProp.kind.startsWith('floor_') ? 'grab' : 'pointer');
+      setHoverHint(worldProp.label);
     } else {
       hoveredKindRef.current = null;
       setCursorStyle(ptr.down ? 'move' : 'default');
@@ -1379,22 +1528,31 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
 
     const res = gestureRef.current.recordMove(x, y, now);
 
-    if (hitCat && res.gesture === 'FAST_DART' && now - ptr.lastDartAt > 1400) {
-      const zone = resolvePetZone(x, y, hitCat.bounds);
-      if (zone === 'head' || zone === 'ears' || zone === 'chin') {
-        ptr.lastDartAt = now;
-        applyFastDartReaction(hitCat.cat, emitEmote);
-        return;
+    // Only react to fast hovering darts when NOT actively holding/petting/lifting!
+    if (!ptr.down) {
+      if (!trayProp && hitCat && res.gesture === 'FAST_DART' && now - ptr.lastDartAt > 1400) {
+        const zone = resolvePetZone(x, y, hitCat.bounds);
+        if (zone === 'head' || zone === 'ears' || zone === 'chin') {
+          ptr.lastDartAt = now;
+          applyFastDartReaction(hitCat.cat, emitEmote);
+        }
       }
+      return;
     }
 
-    if (!ptr.down) return;
+    // Clear petting flag on any cat the pointer is no longer over
+    for (const c of catsRef.current) {
+      if (c.profile.id !== hitCat?.cat.profile.id) {
+        c.isBeingPetted = false;
+      }
+    }
 
     if (res.pickupTriggered && ptr.targetCatId) {
       const cat = catsRef.current.find((c) => c.profile.id === ptr.targetCatId);
       if (cat) {
         evaluatePickupAttempt(cat, emitEmote);
         ptr.down = false;
+        ptr.targetCatId = null;
         return;
       }
     }
@@ -1409,6 +1567,18 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
     }
   };
 
+  const handlePointerCancel = () => {
+    const ptr = pointerStateRef.current;
+    draggingRef.current = null;
+    setCursorStyle('default');
+    ptr.down = false;
+    ptr.targetCatId = null;
+    gestureRef.current.reset();
+    for (const c of catsRef.current) {
+      c.isBeingPetted = false;
+    }
+  };
+
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const { x, y } = getCanvasPoint(e);
     const ptr = pointerStateRef.current;
@@ -1420,7 +1590,7 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
 
       if (dragged.kind === 'food') {
         const hitCat = findCatAt(x, y);
-        const hitProp = findPropAt(x, y);
+        const hitProp = findWorldPropAt(x, y);
         if (hitCat) {
           applyHandFeed(hitCat.cat, dragged.foodId, emitEmote);
           cupboardOpenRef.current = false;
@@ -1430,17 +1600,21 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
             bowl.active = true;
             bowl.foodId = dragged.foodId;
           }
-          soundEngine.playChime();
+          soundEngine.playFoodPour(dragged.foodId);
           cupboardOpenRef.current = false;
           for (const c of catsRef.current) {
             if (c.stats.stress <= 60) {
               emitEmote(c.profile.id, '🍲', '*notices food poured in bowl*');
             }
           }
+        } else {
+          setHoverHint('Drop treats onto the Food Bowl or directly onto a cat!');
         }
       } else if (dragged.kind === 'toy') {
         const floorPt = screenToFloor(x, y, e.currentTarget.clientWidth, e.currentTarget.clientHeight);
-        if (floorPt) {
+        if (!floorPt) {
+          setHoverHint('Drop toys onto the wooden floor or rug!');
+        } else {
           toyBoxOpenRef.current = false;
           const upsertFloor = (
             kind: ActiveFloorObject['kind'],
@@ -1471,19 +1645,19 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
 
           if (dragged.toyId === 'rolling_ball') {
             upsertFloor('ball', 'jingle-ball', true);
-            soundEngine.playSnap();
+            soundEngine.playToySound('rolling_ball');
           } else if (dragged.toyId === 'catnip_mouse') {
             upsertFloor('catnip_mouse', 'catnip-mouse', true);
-            soundEngine.playSnap();
+            soundEngine.playToySound('catnip_mouse');
           } else if (dragged.toyId === 'leaf_puzzle') {
             upsertFloor('leaf_puzzle', 'leaf-puzzle', false);
-            soundEngine.playChime();
+            soundEngine.playToySound('leaf_puzzle');
           } else if (dragged.toyId === 'treat_maze') {
             upsertFloor('treat_maze', 'treat-maze', false);
-            soundEngine.playChime();
+            soundEngine.playToySound('treat_maze');
           } else if (dragged.toyId === 'crinkle_tunnel') {
             upsertFloor('crinkle_tunnel', 'crinkle-tunnel', false);
-            soundEngine.playChime();
+            soundEngine.playToySound('crinkle_tunnel');
           }
         }
       }
@@ -1530,7 +1704,7 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
         onDoubleClick={handleDoubleClick}
         onWheel={handleWheel}
         onContextMenu={(e) => e.preventDefault()}
@@ -1542,8 +1716,10 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
         crouching={crouching}
         muted={muted}
         ambiance={ambiance}
+        activeHandToy={activeHandToy}
         hoverHint={hoverHint}
         onToggleMute={() => {
+          soundEngine.unlock();
           const next = !muted;
           setMuted(next);
           soundEngine.setMuted(next);
@@ -1552,6 +1728,50 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
           setAmbiance((prev) =>
             prev === 'morning' ? 'golden' : prev === 'golden' ? 'cozy_night' : 'morning'
           );
+        }}
+        onSelectHandToy={(toy) => {
+          soundEngine.unlock();
+          const next = activeHandToyRef.current === toy ? null : toy;
+          setHandToy(next);
+          toyBoxOpenRef.current = false;
+          cupboardOpenRef.current = false;
+          setHoverHint(
+            next === 'laser'
+              ? 'Aim Red Dot Laser with your mouse · Right-click or Esc to put away'
+              : next === 'wand'
+                ? 'Wave Feather Wand with your mouse · Right-click or Esc to put away'
+                : null
+          );
+        }}
+        onTossBall={() => {
+          soundEngine.unlock();
+          setHandToy(null);
+          const existing = floorObjectsRef.current.find((o) => o.kind === 'ball');
+          const vx = (Math.random() > 0.5 ? 1 : -1) * (2.2 + Math.random() * 1.4);
+          const vz = 1.4 + Math.random() * 1.2;
+          if (existing) {
+            existing.x = (Math.random() - 0.5) * 2.4;
+            existing.z = 7.4;
+            existing.vx = vx;
+            existing.vz = vz;
+            existing.active = true;
+          } else {
+            floorObjectsRef.current.push({
+              kind: 'ball',
+              id: 'jingle-ball',
+              x: (Math.random() - 0.5) * 2.4,
+              z: 7.4,
+              vx,
+              vz,
+              active: true,
+            });
+          }
+          soundEngine.playSnap();
+          setHoverHint('Tossed the Jingle Ball across the braided rug!');
+        }}
+        onSnapCall={() => {
+          soundEngine.unlock();
+          triggerSnapCall(catsRef.current, playerRef.current, emitEmote);
         }}
       />
 

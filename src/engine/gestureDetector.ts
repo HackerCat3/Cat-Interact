@@ -23,6 +23,7 @@ export interface SpriteBounds {
 export class GestureDetector {
   private samples: PointerSample[] = [];
   private holdStartAt: number | null = null;
+  private holdStartX = 0;
   private holdStartY = 0;
   private holdCatId: string | null = null;
   private holdMovedTooMuch = false;
@@ -30,6 +31,8 @@ export class GestureDetector {
   reset(): void {
     this.samples = [];
     this.holdStartAt = null;
+    this.holdStartX = 0;
+    this.holdStartY = 0;
     this.holdCatId = null;
     this.holdMovedTooMuch = false;
   }
@@ -37,6 +40,7 @@ export class GestureDetector {
   beginPress(catId: string | null, x: number, y: number, now = performance.now()): void {
     this.samples = [{ x, y, t: now }];
     this.holdStartAt = catId ? now : null;
+    this.holdStartX = x;
     this.holdStartY = y;
     this.holdCatId = catId;
     this.holdMovedTooMuch = false;
@@ -67,7 +71,7 @@ export class GestureDetector {
     if (this.holdStartAt !== null && this.holdCatId) {
       const heldSec = (now - this.holdStartAt) / 1000;
       const dy = y - this.holdStartY;
-      const dx = Math.abs(x - this.samples[0].x);
+      const dx = Math.abs(x - this.holdStartX);
       if (heldSec < 0.6 && (Math.abs(dy) > 26 || dx > 26)) {
         this.holdMovedTooMuch = true;
       }
