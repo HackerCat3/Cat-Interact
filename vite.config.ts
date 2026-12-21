@@ -82,6 +82,7 @@ function meowRescueLiveSyncPlugin(): Plugin {
 }
 
 export default defineConfig({
+  base: './',
   plugins: [react(), meowRescueLiveSyncPlugin()],
   server: {
     port: 5173,

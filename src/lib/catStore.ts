@@ -43,6 +43,11 @@ export function getProxiedPhotoUrl(url: string | null | undefined): string | nul
   if (url.startsWith('data:') || url.startsWith('/') || url.startsWith('blob:')) {
     return url;
   }
+  // Only route through Vite's dev middleware proxy during local development;
+  // static hosts like GitHub Pages do not have /api/meow-photo.
+  if (!import.meta.env.DEV) {
+    return url;
+  }
   try {
     const parsed = new URL(url);
     if (
@@ -177,22 +182,24 @@ export async function syncMeowRescueCats(force = false): Promise<MeowSyncResult>
   let syncedAt = getBundledMeowSyncedAt();
   let listingCount = 0;
 
-  try {
-    const endpoint = force ? '/api/meow-cats?force=1' : '/api/meow-cats';
-    const resp = await fetch(endpoint, { headers: { Accept: 'application/json' } });
-    if (resp.ok) {
-      const data = (await resp.json()) as LiveMeowApiResponse;
-      if (Array.isArray(data.animals) && data.animals.length > 0) {
-        const featured = data.featuredPhotos ?? {};
-        const expanded = data.animals.flatMap((a) => adaptMeowListingToCats(a, featured));
-        incomingCats = linkCrossReferencedBondedPairs(expanded);
-        syncMode = 'live';
-        syncedAt = data.syncedAt ?? new Date().toISOString();
-        listingCount = data.animals.length;
+  if (import.meta.env.DEV) {
+    try {
+      const endpoint = force ? '/api/meow-cats?force=1' : '/api/meow-cats';
+      const resp = await fetch(endpoint, { headers: { Accept: 'application/json' } });
+      if (resp.ok) {
+        const data = (await resp.json()) as LiveMeowApiResponse;
+        if (Array.isArray(data.animals) && data.animals.length > 0) {
+          const featured = data.featuredPhotos ?? {};
+          const expanded = data.animals.flatMap((a) => adaptMeowListingToCats(a, featured));
+          incomingCats = linkCrossReferencedBondedPairs(expanded);
+          syncMode = 'live';
+          syncedAt = data.syncedAt ?? new Date().toISOString();
+          listingCount = data.animals.length;
+        }
       }
+    } catch {
+      // Graceful offline / static build fallback to bundled MEOW Cat Rescue snapshot
     }
-  } catch {
-    // Graceful offline / static build fallback to bundled MEOW Cat Rescue snapshot
   }
 
   if (incomingCats.length === 0) {
