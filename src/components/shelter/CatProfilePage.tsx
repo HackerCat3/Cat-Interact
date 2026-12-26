@@ -22,6 +22,7 @@ import { SPECIAL_NEED_META } from '../../data/specialNeeds';
 import { getAgeLifeStage } from '../../engine/catProfileAdapter';
 import {
   applyMaskBrushStroke,
+  extractFastPhotoColors,
   getContainedImageNormPoint,
   prepareCatPhotoSession,
   renderPixelatedCatFromSession,
@@ -30,7 +31,11 @@ import {
   type PixelatedCatResult,
   type PreparedCatSession,
 } from '../../engine/catPixelator';
-import { getProxiedPhotoUrl, saveCatVisualOverride } from '../../lib/catStore';
+import {
+  getPixelatorPhotoUrls,
+  getProxiedPhotoUrl,
+  saveCatVisualOverride,
+} from '../../lib/catStore';
 import { CatSpriteCanvas } from '../shared/CatSpriteCanvas';
 import { formatAgeMonths } from './CageCard';
 
@@ -117,12 +122,52 @@ export function CatProfilePage({ cats, onCatsUpdated }: CatProfilePageProps) {
   const partner =
     cat?.bonded_partner_id ? cats.find((c) => c.id === cat.bonded_partner_id) ?? null : null;
 
+  // Immediately match coat colors & pattern from the cat's real photo if not yet photo-matched
+  useEffect(() => {
+    if (
+      !cat ||
+      !cat.photo_url ||
+      cat.visual_config.photo_matched ||
+      cat.visual_config.use_pixelated_cutout ||
+      (cat.source !== 'shelter_sync' && cat.visual_config.primary_hex !== '#3D3B40')
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const run = async () => {
+      const urls = getPixelatorPhotoUrls(cat.photo_url);
+      for (const url of urls) {
+        if (cancelled) return;
+        try {
+          const extracted = await extractFastPhotoColors(url);
+          if (cancelled) return;
+          const updated = saveCatVisualOverride(cat.id, {
+            primary_hex: extracted.primary_hex,
+            secondary_hex: extracted.secondary_hex,
+            tertiary_hex: extracted.tertiary_hex,
+            eye_hex: extracted.eye_hex ?? cat.visual_config.eye_hex,
+            pattern_type: extracted.pattern_type,
+            photo_matched: true,
+          });
+          onCatsUpdated?.(updated);
+          break;
+        } catch {
+          // Try next URL
+        }
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [cat, onCatsUpdated]);
+
   if (!cat) {
     return (
       <div className="card-panel" style={{ textAlign: 'center', padding: '2.5rem' }}>
         <h1>Cat not found</h1>
         <p style={{ color: 'var(--ink-muted)' }}>
-          This MEOW Cat Rescue resident may have recently found their forever home!
+          This shelter resident may have recently found their forever home!
         </p>
         <Link to="/" className="btn btn-primary">
           <ArrowLeft size={16} aria-hidden="true" />
@@ -140,6 +185,7 @@ export function CatProfilePage({ cats, onCatsUpdated }: CatProfilePageProps) {
   );
   const lifeStage = cat.life_stage ?? getAgeLifeStage(cat.age_months);
   const proxiedPhoto = getProxiedPhotoUrl(cat.photo_url);
+  const shelterLabel = cat.shelter_name ?? 'MEOW Cat Rescue';
 
   const rerenderProfilePixel = (overrides?: {
     grid?: 32 | 48 | 64;
@@ -161,16 +207,31 @@ export function CatProfilePage({ cats, onCatsUpdated }: CatProfilePageProps) {
     const targetCatId = cat.id;
     setPixelating(true);
     setPixelError(null);
-    setPixelStage('Loading high-res MEOW photo...');
+    setPixelStage('Loading high-res shelter photo...');
     try {
-      const session = await prepareCatPhotoSession(proxiedPhoto, {
-        preferNeuralAI: true,
-        highPrecisionAI: true,
-        singleSubjectOnly: true,
-        onProgress: (st) => {
-          if (activeCatIdRef.current === targetCatId) setPixelStage(st);
-        },
-      });
+      const candidateUrls = getPixelatorPhotoUrls(cat.photo_url);
+
+      let session: PreparedCatSession | null = null;
+      let lastErr: unknown = null;
+      for (const candidateUrl of candidateUrls) {
+        try {
+          session = await prepareCatPhotoSession(candidateUrl, {
+            preferNeuralAI: true,
+            highPrecisionAI: true,
+            singleSubjectOnly: true,
+            onProgress: (st) => {
+              if (activeCatIdRef.current === targetCatId) setPixelStage(st);
+            },
+          });
+          break;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+
+      if (!session) {
+        throw lastErr ?? new Error('Could not load photo pixels');
+      }
       if (activeCatIdRef.current !== targetCatId) return;
       sessionRef.current = session;
       const res = renderPixelatedCatFromSession(session, {
@@ -228,7 +289,7 @@ export function CatProfilePage({ cats, onCatsUpdated }: CatProfilePageProps) {
       >
         <Link to="/" className="btn btn-ghost btn-sm">
           <ArrowLeft size={16} aria-hidden="true" />
-          Back to MEOW Rescue Grid
+          Back to Shelter Grid
         </Link>
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
           {cat.external_url && (
@@ -239,7 +300,7 @@ export function CatProfilePage({ cats, onCatsUpdated }: CatProfilePageProps) {
               className="btn btn-sage btn-sm"
             >
               <ExternalLink size={15} aria-hidden="true" />
-              Adopt on MEOW Cat Rescue
+              Adopt on {shelterLabel}
             </a>
           )}
           <Link to={`/admin?edit=${cat.id}`} className="btn btn-sm">
@@ -258,7 +319,7 @@ export function CatProfilePage({ cats, onCatsUpdated }: CatProfilePageProps) {
                 {proxiedPhoto ? (
                   <img
                     src={proxiedPhoto}
-                    alt={`MEOW Cat Rescue photograph of ${cat.name}`}
+                    alt={`${shelterLabel} photograph of ${cat.name}`}
                     onError={(e) => {
                       if (cat.photo_url && e.currentTarget.src !== cat.photo_url) {
                         e.currentTarget.src = cat.photo_url;
@@ -288,7 +349,7 @@ export function CatProfilePage({ cats, onCatsUpdated }: CatProfilePageProps) {
                     />
                   </div>
                 )}
-                <span className="portrait-label">MEOW PHOTO</span>
+                <span className="portrait-label">SHELTER PHOTO</span>
               </div>
 
               <div className="portrait-box" style={{ background: '#f5ead6' }}>

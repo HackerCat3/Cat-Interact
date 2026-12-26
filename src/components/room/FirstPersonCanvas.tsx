@@ -4,6 +4,7 @@ import type {
   CatRuntimeEntity,
   FloatingEmote,
   FoodId,
+  PerchId,
   ToyId,
 } from '../../types/cat';
 import {
@@ -19,6 +20,7 @@ import {
   ROOM_LANDMARKS,
   setCatCaption,
   tickCatAI,
+  triggerPerchJump,
   triggerSnapCall,
   type ActiveFloorObject,
   type ActiveHandToyState,
@@ -57,7 +59,8 @@ interface InteractiveHit {
     | 'floor_puzzle'
     | 'floor_maze'
     | 'floor_tunnel'
-    | 'mischief_prop';
+    | 'mischief_prop'
+    | 'perch';
   id?: string;
   label: string;
   left: number;
@@ -148,7 +151,7 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
   const toyBoxOpenRef = useRef(false);
   const draggingRef = useRef<DragItem>(null);
   const activeHandToyRef = useRef<'wand' | 'laser' | null>(null);
-  const handToyWorldRef = useRef<{ x: number; z: number; speed: number; updatedAt: number } | null>(null);
+  const handToyWorldRef = useRef<{ x: number; y: number; z: number; speed: number; updatedAt: number } | null>(null);
   const handToyTrailRef = useRef<{ x: number; y: number }[]>([]);
   const hoveredKindRef = useRef<string | null>(null);
   const cutoutCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
@@ -509,7 +512,7 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
         const toyPt = handToyWorldRef.current;
         const activeToyState: ActiveHandToyState | null =
           toyKind && toyPt && performance.now() - toyPt.updatedAt < 4500
-            ? { kind: toyKind, x: toyPt.x, z: toyPt.z, speed: toyPt.speed }
+            ? { kind: toyKind, x: toyPt.x, y: toyPt.y, z: toyPt.z, speed: toyPt.speed }
             : null;
 
         if (activeToyState && toyPt) {
@@ -520,7 +523,8 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
             activeToyState.speed,
             0.1,
             emitEmote,
-            activeToyState.kind
+            activeToyState.kind,
+            activeToyState.y ?? 0
           );
           toyPt.speed *= 0.68;
         }
@@ -643,9 +647,9 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
 
           // --- INTERACTIVE HOTSPOT: LEFT PANTRY CABINET ---
           const cupBox = {
-            left: vp.bgX + 0.0 * vp.bgW,
+            left: Math.max(0, vp.bgX),
             top: vp.bgY + 0.52 * vp.bgH,
-            right: vp.bgX + 0.12 * vp.bgW,
+            right: Math.max(82, vp.bgX + 0.135 * vp.bgW),
             bottom: vp.bgY + 0.9 * vp.bgH,
           };
           const cupHover = hoveredKindRef.current === 'cupboard';
@@ -670,10 +674,10 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
 
           // --- INTERACTIVE HOTSPOT: RIGHT WOVEN TOY BASKET ---
           const toyBox = {
-            left: vp.bgX + 0.865 * vp.bgW,
+            left: Math.min(w - 82, vp.bgX + 0.855 * vp.bgW),
             top: vp.bgY + 0.57 * vp.bgH,
-            right: vp.bgX + 0.99 * vp.bgW,
-            bottom: vp.bgY + 0.86 * vp.bgH,
+            right: Math.min(w, vp.bgX + 0.995 * vp.bgW),
+            bottom: vp.bgY + 0.88 * vp.bgH,
           };
           const toyHover = hoveredKindRef.current === 'toybox';
           if (toyHover || toyBoxOpenRef.current) {
@@ -694,6 +698,40 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
               : 'Click Woven Toy Basket to open toys',
             ...toyBox,
           });
+
+          // --- INTERACTIVE JUMPABLE PERCH HOTSPOTS (Coffee Table & Cat Tree Tiers!) ---
+          const perchHotspots: { id: PerchId; label: string; u0: number; v0: number; u1: number; v1: number }[] = [
+            { id: 'table_top', label: 'Tap Coffee Table — curious cats may hop up', u0: 0.405, v0: 0.585, u1: 0.595, v1: 0.64 },
+            { id: 'cat_tree_mid', label: 'Tap Cat Tree Mid Perch', u0: 0.695, v0: 0.375, u1: 0.79, v1: 0.445 },
+            { id: 'cat_tree_top', label: 'Tap Cat Tree Top Perch', u0: 0.78, v0: 0.275, u1: 0.88, v1: 0.345 },
+            { id: 'cat_tree_cubby', label: 'Tap Cat Tree Cubby', u0: 0.795, v0: 0.475, u1: 0.88, v1: 0.585 },
+          ];
+          for (const ph of perchHotspots) {
+            const pBox = {
+              left: vp.bgX + ph.u0 * vp.bgW,
+              top: vp.bgY + ph.v0 * vp.bgH,
+              right: vp.bgX + ph.u1 * vp.bgW,
+              bottom: vp.bgY + ph.v1 * vp.bgH,
+            };
+            if (hoveredKindRef.current === `perch:${ph.id}`) {
+              ctx.save();
+              ctx.strokeStyle = 'rgba(255, 226, 132, 0.88)';
+              ctx.fillStyle = 'rgba(255, 226, 132, 0.14)';
+              ctx.lineWidth = 2.5;
+              ctx.setLineDash([5, 4]);
+              ctx.beginPath();
+              ctx.roundRect(pBox.left, pBox.top, pBox.right - pBox.left, pBox.bottom - pBox.top, 8);
+              ctx.fill();
+              ctx.stroke();
+              ctx.restore();
+            }
+            nextHits.push({
+              kind: 'perch',
+              id: ph.id,
+              label: ph.label,
+              ...pBox,
+            });
+          }
 
           // --- DEPTH-SORTED FLOOR OBJECTS, BOWL, KNOCKED PROPS & CRISP 30x30 CATS ---
           type DrawItem = { depth: number; tieKey: number; draw: () => void };
@@ -901,7 +939,8 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
             const pt = worldToRoomScreen(cat.x, cat.y, cat.z, vp, w, h);
 
             const ageScale = Math.max(0.54, Math.min(1.16, cat.profile.visual_config.size_scale || 1));
-            const desiredCssPx = Math.max(36, Math.min(270, pt.scaleFactor * 0.96 * ageScale));
+            const cubbyTuckScale = cat.perchId === 'cat_tree_cubby' ? 0.82 : 1.0;
+            const desiredCssPx = Math.max(36, Math.min(270, pt.scaleFactor * 0.96 * ageScale * cubbyTuckScale));
             const physPixelScale = Math.max(1, Math.round((desiredCssPx * dpr) / SPRITE_SIZE));
             const physSize = physPixelScale * SPRITE_SIZE;
             const cssSize = physSize / dpr;
@@ -932,15 +971,33 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
               top: cssTop,
             });
 
+            // Dynamic surface shadow: stays grounded on the floor/perch and shrinks as the cat leaps through the air!
+            const shadowGroundY =
+              cat.state === 'JUMPING' && cat.jumpFrom && cat.jumpTo
+                ? cat.jumpFrom.y + (cat.jumpTo.y - cat.jumpFrom.y) * (cat.jumpProgress ?? 0)
+                : cat.y;
+            const shadowPt = worldToRoomScreen(cat.x, shadowGroundY, cat.z, vp, w, h);
+            const airHeight = Math.max(0, cat.y - shadowGroundY);
+            const shadowScale = Math.max(0.42, 1 - airHeight * 0.16);
+            const shadowAlpha = Math.max(0.1, 0.25 - airHeight * 0.045);
+
             drawQueue.push({
               depth: pt.depth,
               tieKey: 1000 + catsRef.current.indexOf(cat),
               draw: () => {
-                // Soft warm contact shadow grounding the cat naturally on the floorboards/rug
+                // Soft warm contact shadow grounding the cat onto the floorboard, rug, tabletop, or cat-tree perch!
                 ctx.save();
-                ctx.fillStyle = 'rgba(42, 26, 16, 0.24)';
+                ctx.fillStyle = `rgba(42, 26, 16, ${shadowAlpha.toFixed(3)})`;
                 ctx.beginPath();
-                ctx.ellipse(pt.sx, pt.sy - 2, cssSize * 0.34, Math.max(5, cssSize * 0.08), 0, 0, Math.PI * 2);
+                ctx.ellipse(
+                  shadowPt.sx,
+                  shadowPt.sy - 2,
+                  cssSize * 0.34 * shadowScale,
+                  Math.max(4, cssSize * 0.08 * shadowScale),
+                  0,
+                  0,
+                  Math.PI * 2
+                );
                 ctx.fill();
                 ctx.restore();
 
@@ -980,6 +1037,47 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
                   ctx.drawImage(drawSource, physLeft, physTop, physSize, physSize);
                 }
                 ctx.restore();
+
+                // Pixel-exact foreground occlusion cutouts from cozy_room_pixel.png so cats sit
+                // GENUINELY under the table, inside the cat-tree cubby, and inside the pink litter tray!
+                if (roomImg && roomImg.complete && roomImg.naturalWidth > 0) {
+                  const drawBgPatch = (u0: number, v0: number, u1: number, v1: number) => {
+                    const sx0 = Math.round(u0 * roomImg.naturalWidth);
+                    const sy0 = Math.round(v0 * roomImg.naturalHeight);
+                    const sw = Math.max(1, Math.round((u1 - u0) * roomImg.naturalWidth));
+                    const sh = Math.max(1, Math.round((v1 - v0) * roomImg.naturalHeight));
+                    ctx.save();
+                    ctx.imageSmoothingEnabled = false;
+                    ctx.drawImage(
+                      roomImg,
+                      sx0,
+                      sy0,
+                      sw,
+                      sh,
+                      Math.round(vp.bgX + u0 * vp.bgW),
+                      Math.round(vp.bgY + v0 * vp.bgH),
+                      Math.round((u1 - u0) * vp.bgW),
+                      Math.round((v1 - v0) * vp.bgH)
+                    );
+                    ctx.restore();
+                  };
+
+                  if (cat.state === 'HIDING' || (cat.state === 'FLEEING' && cat.z > 8.6 && Math.abs(cat.x) < 2.6)) {
+                    // Tabletop + front legs in front of the hiding cat!
+                    drawBgPatch(0.375, 0.58, 0.625, 0.658);
+                    drawBgPatch(0.382, 0.655, 0.416, 0.758);
+                    drawBgPatch(0.584, 0.655, 0.618, 0.758);
+                  } else if (cat.perchId === 'cat_tree_cubby') {
+                    // Cozy cubby front rim & overhang framing the cat inside!
+                    drawBgPatch(0.778, 0.455, 0.885, 0.502);
+                    drawBgPatch(0.80, 0.50, 0.822, 0.588);
+                    drawBgPatch(0.862, 0.50, 0.885, 0.588);
+                    drawBgPatch(0.795, 0.568, 0.885, 0.594);
+                  } else if (cat.state === 'USING_LITTER' || cat.state === 'STRESSED_DIARRHEA') {
+                    // Front pink rim of the litter tray overlapping the cat's paws!
+                    drawBgPatch(0.125, 0.698, 0.278, 0.748);
+                  }
+                }
               },
             });
           }
@@ -1433,6 +1531,10 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
         setCursorStyle('grabbing');
         return;
       }
+      if (hitProp.kind === 'perch' && hitProp.id) {
+        triggerPerchJump(catsRef.current, hitProp.id as PerchId, emitEmote);
+        return;
+      }
       if (hitProp.kind === 'cupboard') {
         cupboardOpenRef.current = !cupboardOpenRef.current;
         if (cupboardOpenRef.current) toyBoxOpenRef.current = false;
@@ -1493,12 +1595,32 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
       setCursorStyle('none');
       handToyTrailRef.current.push({ x, y });
       if (handToyTrailRef.current.length > 9) handToyTrailRef.current.shift();
-      const floorPt = screenToFloor(x, y, e.currentTarget.clientWidth, e.currentTarget.clientHeight);
+      const cw = e.currentTarget.clientWidth;
+      const ch = e.currentTarget.clientHeight;
+      const img = roomImgRef.current;
+      const imgW = img && img.naturalWidth > 0 ? img.naturalWidth : 336;
+      const imgH = img && img.naturalHeight > 0 ? img.naturalHeight : 189;
+      const vp = computeRoomViewport(cw, ch, imgW, imgH, playerRef.current);
+      const u = (x - vp.bgX) / vp.bgW;
+      const v = (y - vp.bgY) / vp.bgH;
+      const floorPt = screenToFloor(x, y, cw, ch);
       const speed = Math.hypot(dx, dy) * 0.08;
       if (floorPt) {
         handToyWorldRef.current = {
           x: floorPt.x,
-          z: floorPt.z,
+          y: 0,
+          z: Math.min(9.8, floorPt.z),
+          speed,
+          updatedAt: now,
+        };
+      } else if (v >= 0.25 && v < 0.62) {
+        // Waving the wand HIGH in the air — lets playful cats leap up to swat it!
+        const approxX = Math.max(-7.2, Math.min(7.2, ((u - 0.5) / 0.39) * 8.8));
+        const approxY = Math.max(1.2, Math.min(4.2, (0.72 - v) / 0.075));
+        handToyWorldRef.current = {
+          x: approxX,
+          y: approxY,
+          z: 7.4,
           speed,
           updatedAt: now,
         };

@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "sync:meow": "node scripts/syncMeowCats.mjs",
+    "sync:shelters": "node scripts/syncMeowCats.mjs --all",
     "generate:sprites": "node scripts/generateSpritePngs.mjs"
   },
   "dependencies": {

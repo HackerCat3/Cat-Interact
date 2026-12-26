@@ -102,7 +102,7 @@ export const SPECIAL_NEED_META: Record<CatSpecialNeed, SpecialNeedMeta> = {
   },
   foster_home: {
     id: 'foster_home',
-    label: 'In MEOW Foster Home',
+    label: 'In Foster Home',
     short: 'Foster Home',
     emoji: '🏡',
     tone: 'info',

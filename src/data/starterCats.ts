@@ -1,7 +1,15 @@
-import type { CatProfile, FoodDefinition, ToyDefinition } from '../types/cat';
+import type { CatProfile, FoodDefinition, ShelterConfig, ToyDefinition } from '../types/cat';
 import meowSnapshot from './meowCatsRaw.json';
+import sheltersSnapshotRaw from './sheltersSnapshot.json';
+import {
+  ALL_SHELTERS_ID,
+  BUILT_IN_SHELTERS,
+  getShelterById,
+  normalizeShelterId,
+} from './shelters';
 import {
   adaptMeowListingToCats,
+  adaptShelterListingToCats,
   linkCrossReferencedBondedPairs,
   type RawMeowAnimal,
 } from '../engine/catProfileAdapter';
@@ -170,6 +178,13 @@ interface BundledMeowPayload {
   featuredPhotos?: Record<string, string>;
 }
 
+interface BundledSheltersSnapshot {
+  syncedAt?: string;
+  shelters?: Record<string, BundledMeowPayload>;
+}
+
+const sheltersSnapshot = sheltersSnapshotRaw as BundledSheltersSnapshot;
+
 /**
  * Parses the synced MEOW Cat Rescue (Kirkland, WA) snapshot into fully adapted,
  * age-resized, special-needs-aware, bonded-pair-linked CatProfiles.
@@ -178,11 +193,55 @@ interface BundledMeowPayload {
 export function getBundledMeowCats(): CatProfile[] {
   const payload = meowSnapshot as BundledMeowPayload;
   const featured = payload.featuredPhotos ?? {};
-  const expanded = payload.animals.flatMap((raw) => adaptMeowListingToCats(raw, featured));
+  const meowMeta = getShelterById('wa119');
+  const expanded = payload.animals.flatMap((raw) =>
+    adaptMeowListingToCats(raw, featured, meowMeta)
+  );
   return linkCrossReferencedBondedPairs(expanded);
 }
 
 export function getBundledMeowSyncedAt(): string {
   const payload = meowSnapshot as BundledMeowPayload;
   return payload.syncedAt ?? new Date().toISOString();
+}
+
+/**
+ * Returns bundled snapshot cats for any built-in shelter (or all built-in shelters).
+ */
+export function getBundledCatsForShelter(
+  shelterId: string,
+  customShelters: ShelterConfig[] = []
+): CatProfile[] {
+  const norm = normalizeShelterId(shelterId);
+  if (norm === ALL_SHELTERS_ID) {
+    const all: CatProfile[] = [];
+    for (const s of BUILT_IN_SHELTERS) {
+      all.push(...getBundledCatsForShelter(s.id, customShelters));
+    }
+    return all;
+  }
+  if (norm === 'wa119') {
+    return getBundledMeowCats();
+  }
+  const entry = sheltersSnapshot.shelters?.[norm];
+  if (!entry || !Array.isArray(entry.animals)) return [];
+  const meta = getShelterById(norm, customShelters);
+  const featured = entry.featuredPhotos ?? {};
+  const expanded = entry.animals.flatMap((raw) =>
+    adaptShelterListingToCats(raw, featured, meta)
+  );
+  return linkCrossReferencedBondedPairs(expanded);
+}
+
+export function getBundledSyncedAtForShelter(shelterId: string): string {
+  const norm = normalizeShelterId(shelterId);
+  if (norm === 'wa119') return getBundledMeowSyncedAt();
+  if (norm === ALL_SHELTERS_ID) {
+    return sheltersSnapshot.syncedAt ?? getBundledMeowSyncedAt();
+  }
+  return (
+    sheltersSnapshot.shelters?.[norm]?.syncedAt ??
+    sheltersSnapshot.syncedAt ??
+    getBundledMeowSyncedAt()
+  );
 }

@@ -169,7 +169,7 @@ export function CatProfileModal({ cat, partner, onClose }: CatProfileModalProps)
                 className="btn btn-ghost"
               >
                 <ExternalLink size={16} aria-hidden="true" />
-                MEOW Listing
+                {cat.shelter_name ? `${cat.shelter_name} Listing` : 'Shelter Listing'}
               </a>
             )}
             <Link

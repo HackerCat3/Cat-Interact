@@ -36,6 +36,7 @@ const POSE_LABELS: Record<SpriteAnimState, string> = {
   purr_lean: 'Leaning In',
   groom: 'Grooming',
   cuddle: 'Cuddling',
+  jump: 'Leaping',
 };
 
 function MiniPixelBar({
@@ -116,6 +117,15 @@ function getMoodBadges(cat: CatRuntimeEntity): { icon: string; label: string; wa
   }
   if (cat.state === 'ON_CAT_BED') {
     badges.push({ icon: '🛏️', label: 'In Cat Bed' });
+  }
+  if (cat.state === 'ON_PERCH') {
+    badges.push({
+      icon: '🪴',
+      label: cat.perchId === 'table_top' ? 'On Table' : cat.perchId === 'cat_tree_cubby' ? 'In Cubby' : 'In Cat Tree',
+    });
+  }
+  if (cat.state === 'JUMPING') {
+    badges.push({ icon: '⬆️', label: 'Jumping!' });
   }
   if (cat.state === 'USING_LITTER') {
     badges.push({ icon: '🐾', label: 'Litter Box' });

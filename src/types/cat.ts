@@ -33,7 +33,8 @@ export type SpriteAnimState =
   | 'dig'
   | 'purr_lean'
   | 'groom'
-  | 'cuddle';
+  | 'cuddle'
+  | 'jump';
 
 export type EyeExpression =
   | 'normal'
@@ -108,11 +109,52 @@ export interface VisualConfig {
   accent_hex: string;
   pixelated_cutout_url?: string | null;
   use_pixelated_cutout?: boolean;
+  photo_matched?: boolean;
 }
 
 export interface TrustThresholds {
   warm: number;
   deep: number;
+}
+
+export interface ShelterConfig {
+  id: string;
+  displayId: string;
+  organizationId?: string;
+  name: string;
+  shortName: string;
+  location: string;
+  websiteUrl: string;
+  description?: string;
+  isCustom?: boolean;
+  isNearbyDiscovered?: boolean;
+  lat?: number;
+  lon?: number;
+  city?: string;
+  state?: string;
+  postalCode?: string;
+  driveMinutes?: number;
+  driveDistanceMiles?: number;
+  driveTimeSource?: 'osrm' | 'estimated';
+  adoptableCatCount?: number;
+}
+
+export interface UserLocation {
+  lat: number;
+  lon: number;
+  label: string;
+  source: 'gps' | 'ip' | 'manual';
+  updatedAt: string;
+}
+
+export interface NearbySearchResult {
+  location: UserLocation;
+  shelters: ShelterConfig[];
+  totalScanned: number;
+  withCatsCount: number;
+  maxDriveMinutes: number;
+  driveTimeSource: 'osrm' | 'estimated' | 'mixed';
+  searchedAt: string;
 }
 
 export interface CatProfile {
@@ -125,8 +167,11 @@ export interface CatProfile {
   bio: string;
   photo_url: string | null;
   external_url?: string | null;
-  source?: 'meow_rescue' | 'manual';
+  source?: 'meow_rescue' | 'shelter_sync' | 'manual';
   source_listing_id?: string | null;
+  shelter_id?: string;
+  shelter_name?: string;
+  shelter_location?: string;
   bonded_partner_id: string | null;
   bonded_role: string | null;
   visual_config: VisualConfig;
@@ -212,6 +257,13 @@ export interface CatBrain {
   hasAnxietyMeds: boolean;
 }
 
+export type PerchId =
+  | 'table_top'
+  | 'cat_tree_lower'
+  | 'cat_tree_mid'
+  | 'cat_tree_top'
+  | 'cat_tree_cubby';
+
 export type CatAIState =
   | 'HIDING'
   | 'WATCHING'
@@ -223,6 +275,9 @@ export type CatAIState =
   | 'USING_LITTER'
   | 'SLEEPING'
   | 'ON_CAT_BED'
+  | 'ON_PERCH'
+  | 'CLIMBING'
+  | 'JUMPING'
   | 'MISCHIEF'
   | 'CUDDLING_PARTNER'
   | 'GROOMING_PARTNER'
@@ -279,6 +334,23 @@ export interface CatRuntimeEntity {
   mischiefTargetId: string | null;
   bondedActionCooldown: number;
   wobblePhase: number;
+  perchId?: PerchId | null;
+  climbPlan?: {
+    approachX: number;
+    approachZ: number;
+    steps: { x: number; y: number; z: number; perchId: PerchId | null }[];
+    nextState: CatAIState;
+    crouchTimer: number;
+    arrivedAtBase: boolean;
+  } | null;
+  jumpFrom?: { x: number; y: number; z: number } | null;
+  jumpTo?: { x: number; y: number; z: number } | null;
+  jumpProgress?: number;
+  jumpDuration?: number;
+  jumpArcHeight?: number;
+  jumpNextState?: CatAIState;
+  jumpNextPerchId?: PerchId | null;
+  jumpCooldown?: number;
   heardVoiceUntil?: number;
   lastCaption: string | null;
   captionUntil: number;

@@ -131,8 +131,30 @@ export function parseAgeMonths(bio: string, ageLabel?: string | null): number {
   return 36;
 }
 
-function cleanBioText(raw: string | null | undefined, animalName?: string): string {
-  if (!raw) return 'Adoptable cat from MEOW Cat Rescue in Kirkland, WA.';
+export interface ShelterMeta {
+  id: string;
+  name: string;
+  location?: string;
+  websiteUrl?: string;
+}
+
+const DEFAULT_MEOW_META: ShelterMeta = {
+  id: 'wa119',
+  name: 'MEOW Cat Rescue',
+  location: 'Kirkland, WA',
+  websiteUrl: 'https://meowcatrescue.org/adopt/available-cats/',
+};
+
+function cleanBioText(
+  raw: string | null | undefined,
+  animalName?: string,
+  shelterMeta: ShelterMeta = DEFAULT_MEOW_META
+): string {
+  if (!raw) {
+    return shelterMeta.location
+      ? `Adoptable cat from ${shelterMeta.name} in ${shelterMeta.location}.`
+      : `Adoptable cat from ${shelterMeta.name}.`;
+  }
   // Strip repeated adoption hours boilerplate after "***"
   const parts = raw.split(/\n\s*\*{3,}\s*\n/);
   let text = parts[0].replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -205,7 +227,7 @@ function inferVisualFromText(
     secondary_hex = '#F5F1EA';
     eye_hex = '#5CA5E6';
     accent_hex = '#E8A3AB';
-  } else if (/\borange\s*&\s*white|orange\s+and\s+white|ginger\s+and\s+white\b/.test(txt)) {
+  } else if (/\borange\s*&\s*white|orange\s+and\s+white|ginger\s+and\s+white|buff\s*(?:&|and)\s*white\b/.test(txt)) {
     pattern_type = 'bicolor';
     primary_hex = '#E6984C';
     secondary_hex = '#F7F3EC';
@@ -223,16 +245,37 @@ function inferVisualFromText(
     secondary_hex = '#3F3021';
     eye_hex = '#C4C954';
     accent_hex = '#C88078';
-  } else if (/\borange\s+tabby|ginger\s+tabby|red\s+tabby\b/.test(txt)) {
+  } else if (/\borange\s+tabby|ginger\s+tabby|red\s+tabby|buff\s+tabby|cream\s+tabby|marmalade\b/.test(txt)) {
     pattern_type = 'stripes_tabby';
     primary_hex = '#DF7E34';
     secondary_hex = '#9E4C16';
     eye_hex = '#D9A034';
-  } else if (/\btuxedo\b/.test(txt)) {
+  } else if (/\b(?:orange|ginger|buff|cream|apricot|peach|tan)\b/.test(txt)) {
+    pattern_type = 'stripes_tabby';
+    primary_hex = '#DFA160';
+    secondary_hex = '#B67232';
+    eye_hex = '#D9B038';
+  } else if (/\btorbie|caliby\b/.test(txt)) {
+    pattern_type = 'blotchy_calico';
+    primary_hex = '#6E5B4B';
+    secondary_hex = '#D9853B';
+    tertiary_hex = '#EAE3D8';
+    eye_hex = '#B7C866';
+  } else if (/\btabby\b/.test(txt)) {
+    pattern_type = 'stripes_tabby';
+    primary_hex = '#8D7254';
+    secondary_hex = '#473728';
+    eye_hex = '#C4C954';
+  } else if (/\btuxedo|black\s*(?:&|and)\s*white\b/.test(txt)) {
     pattern_type = 'tuxedo';
     primary_hex = '#1E1E24';
     secondary_hex = '#F5F2EC';
     eye_hex = '#C8C55B';
+  } else if (/\b(?:gray|grey|blue)\s*(?:&|and)\s*white\b/.test(txt)) {
+    pattern_type = 'bicolor';
+    primary_hex = '#7A818A';
+    secondary_hex = '#F4F1EA';
+    eye_hex = '#B4C768';
   } else if (/\bblack\s*\/?\s*smoke\b/.test(txt)) {
     pattern_type = 'solid';
     primary_hex = '#2B2B33';
@@ -587,22 +630,25 @@ function extractIndividualBioContext(fullBio: string, myName: string, otherName:
 }
 
 /**
- * Converts a live MEOW Cat Rescue GraphQL animal listing into 1 or more CatProfile(s):
+ * Converts a live Petfinder shelter GraphQL animal listing into 1 or more CatProfile(s):
  * - Solo cats -> 1 CatProfile
  * - Bonded pairs ("Natasha & Vera", "Cady & Regina", "Dewey & Louie") -> 2 linked CatProfiles!
  * - Named litters ("The Mario Litter" with "Name - male/female ...") -> paired CatProfiles!
  */
 export function adaptMeowListingToCats(
   raw: RawMeowAnimal,
-  featuredPhotos: Record<string, string> = {}
+  featuredPhotos: Record<string, string> = {},
+  shelterMeta: ShelterMeta = DEFAULT_MEOW_META
 ): CatProfile[] {
-  const fullBio = cleanBioText(raw.description, raw.animalName);
+  const fullBio = cleanBioText(raw.description, raw.animalName, shelterMeta);
   const ageMonths = parseAgeMonths(fullBio, raw.physical?.age?.label ?? raw.physical?.age?.value);
   const lifeStage = getAgeLifeStage(ageMonths);
   const photoUrl = raw.primaryPhotoId ? `${MEOW_PHOTO_BASE}${raw.primaryPhotoId}` : null;
   const externalUrl = raw.publicUrl?.url
     ? `${MEOW_SITE_URL}${raw.publicUrl.url.replace(/^\//, '')}/details`
-    : 'https://meowcatrescue.org/adopt/available-cats/';
+    : shelterMeta.websiteUrl || 'https://www.petfinder.com/';
+  const catSource: 'meow_rescue' | 'shelter_sync' =
+    shelterMeta.id === 'wa119' ? 'meow_rescue' : 'shelter_sync';
   const baseBreed = raw.physical?.breed?.primary || 'Domestic Short Hair';
   const rawSex: CatSex =
     raw.physical?.sex?.toLowerCase() === 'male'
@@ -643,8 +689,11 @@ export function adaptMeowListingToCats(
         bio: `${memberName} (${raw.animalName}): ${fullBio}`,
         photo_url: makeSoloPhoto(memberName),
         external_url: externalUrl,
-        source: 'meow_rescue' as const,
+        source: catSource,
         source_listing_id: raw.animalId,
+        shelter_id: shelterMeta.id,
+        shelter_name: shelterMeta.name,
+        shelter_location: shelterMeta.location,
         bonded_partner_id: null as string | null,
         bonded_role: 'mutual_pair' as string | null,
         visual_config: visual,
@@ -720,8 +769,11 @@ export function adaptMeowListingToCats(
         bio: fullBio,
         photo_url: makeSoloPhoto(nameA),
         external_url: externalUrl,
-        source: 'meow_rescue',
+        source: catSource,
         source_listing_id: raw.animalId,
+        shelter_id: shelterMeta.id,
+        shelter_name: shelterMeta.name,
+        shelter_location: shelterMeta.location,
         bonded_partner_id: idB,
         bonded_role: roleA,
         visual_config: visA,
@@ -738,8 +790,11 @@ export function adaptMeowListingToCats(
         bio: fullBio,
         photo_url: makeSoloPhoto(nameB),
         external_url: externalUrl,
-        source: 'meow_rescue',
+        source: catSource,
         source_listing_id: raw.animalId,
+        shelter_id: shelterMeta.id,
+        shelter_name: shelterMeta.name,
+        shelter_location: shelterMeta.location,
         bonded_partner_id: idA,
         bonded_role: roleB,
         visual_config: visB,
@@ -772,8 +827,11 @@ export function adaptMeowListingToCats(
       bio: fullBio,
       photo_url: makeSoloPhoto(raw.animalName),
       external_url: externalUrl,
-      source: 'meow_rescue',
+      source: catSource,
       source_listing_id: raw.animalId,
+      shelter_id: shelterMeta.id,
+      shelter_name: shelterMeta.name,
+      shelter_location: shelterMeta.location,
       bonded_partner_id: null,
       bonded_role: null,
       visual_config: visual,
@@ -782,6 +840,8 @@ export function adaptMeowListingToCats(
     },
   ];
 }
+
+export const adaptShelterListingToCats = adaptMeowListingToCats;
 
 /**
  * Cross-links solo cats whose bios mention being bonded with another cat on the roster

@@ -1870,14 +1870,58 @@ export function buildExactCatPixelGrid(
   return out;
 }
 
-function loadImage(src: string): Promise<HTMLImageElement> {
+function loadImageElement(src: string, useCors: boolean): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (useCors) img.crossOrigin = 'anonymous';
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('Could not load image for pixelation'));
     img.src = src;
   });
+}
+
+async function fetchBlobImage(url: string): Promise<HTMLImageElement> {
+  const resp = await fetch(url, { mode: 'cors', cache: 'no-store' });
+  if (!resp.ok) {
+    throw new Error(`Image fetch failed (${resp.status})`);
+  }
+  const blob = await resp.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  try {
+    return await loadImageElement(blobUrl, false);
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+}
+
+/**
+ * Loads an image cleanly for pixel canvas extraction.
+ * For remote HTTP(S) / proxy URLs, fetches as a CORS Blob first (`cache: 'no-store'`) to bypass
+ * browser HTTP-cache CORS mismatches, and retries once with `?cors=1` if CDN edge cache omitted ACAO.
+ */
+async function loadImage(src: string): Promise<HTMLImageElement> {
+  if (
+    typeof fetch !== 'undefined' &&
+    typeof URL !== 'undefined' &&
+    (src.startsWith('http://') || src.startsWith('https://') || src.startsWith('/'))
+  ) {
+    try {
+      return await fetchBlobImage(src);
+    } catch {
+      if (src.startsWith('http://') || src.startsWith('https://')) {
+        try {
+          const parsed = new URL(src);
+          if (!parsed.searchParams.has('cors')) {
+            parsed.searchParams.set('cors', '1');
+            return await fetchBlobImage(parsed.toString());
+          }
+        } catch {
+          // Fall through to direct Image element loading
+        }
+      }
+    }
+  }
+  return loadImageElement(src, !src.startsWith('blob:') && !src.startsWith('data:'));
 }
 
 function drawRgbaToDataUrl(rgba: Uint8ClampedArray, w: number, h: number): string {
@@ -2195,4 +2239,43 @@ export async function pixelateCatPhoto(
   const session = await prepareCatPhotoSession(source, options);
   options.onProgress?.('Preserving eyes, markings & building exact pixel sprite...');
   return renderPixelatedCatFromSession(session, options);
+}
+
+/**
+ * Lightweight, fast (<15ms) photo-to-sprite color & pattern matcher.
+ * Automatically extracts a cat's real coat colors, pattern (tabby, calico, tuxedo, bicolor, solid),
+ * and eye color from its shelter photo so the 30×30 animated sprite immediately matches the real cat
+ * even when Petfinder color metadata is missing!
+ */
+export async function extractFastPhotoColors(photoUrl: string): Promise<{
+  primary_hex: string;
+  secondary_hex: string;
+  tertiary_hex?: string;
+  eye_hex?: string;
+  pattern_type: PatternType;
+}> {
+  const img = await loadImage(photoUrl);
+  const maxDim = 160;
+  const natW = img.naturalWidth || 160;
+  const natH = img.naturalHeight || 160;
+  const scale = Math.min(1, maxDim / Math.max(natW, natH));
+  const w = Math.max(48, Math.round(natW * scale));
+  const h = Math.max(48, Math.round(natH * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D context unavailable');
+  ctx.drawImage(img, 0, 0, w, h);
+  const rgba = new Uint8ClampedArray(ctx.getImageData(0, 0, w, h).data);
+
+  const analysis = analyzeCatPixels(rgba, w, h, 54);
+  return {
+    primary_hex: analysis.primary_hex,
+    secondary_hex: analysis.secondary_hex,
+    tertiary_hex: analysis.tertiary_hex,
+    eye_hex: analysis.eye_hex,
+    pattern_type: analysis.pattern_type,
+  };
 }

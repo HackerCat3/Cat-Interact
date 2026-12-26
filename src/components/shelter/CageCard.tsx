@@ -11,6 +11,7 @@ interface CageCardProps {
   primaryCat: CatProfile;
   partnerCat?: CatProfile | null;
   cageNumber: number;
+  showShelterBadge?: boolean;
   onQuickView: (cat: CatProfile) => void;
 }
 
@@ -50,6 +51,7 @@ export function CageCard({
   primaryCat,
   partnerCat,
   cageNumber,
+  showShelterBadge = false,
   onQuickView,
 }: CageCardProps) {
   const isPair = Boolean(partnerCat);
@@ -99,7 +101,7 @@ export function CageCard({
         {thumbUrl && (
           <img
             src={thumbUrl}
-            alt={`MEOW Cat Rescue photo of ${primaryCat.name}`}
+            alt={`${primaryCat.shelter_name ?? 'Shelter'} photo of ${primaryCat.name}`}
             loading="lazy"
             onError={(e) => {
               if (primaryCat.photo_url && e.currentTarget.src !== primaryCat.photo_url) {
@@ -188,6 +190,12 @@ export function CageCard({
           </h2>
           <span className="cage-meta">{primaryCat.breed_description}</span>
         </div>
+
+        {showShelterBadge && primaryCat.shelter_name && (
+          <div>
+            <span className="shelter-origin-badge">{primaryCat.shelter_name}</span>
+          </div>
+        )}
 
         <p
           style={{

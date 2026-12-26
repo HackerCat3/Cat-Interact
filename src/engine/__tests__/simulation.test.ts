@@ -1,16 +1,41 @@
 import { describe, expect, it } from 'vitest';
 import { PERSONALITY_MAP, PERSONALITY_TRAITS } from '../../data/personalities';
-import { FOOD_CATALOG, getBundledMeowCats, TOY_CATALOG } from '../../data/starterCats';
+import {
+  FOOD_CATALOG,
+  getBundledCatsForShelter,
+  getBundledMeowCats,
+  TOY_CATALOG,
+} from '../../data/starterCats';
+import {
+  ALL_SHELTERS_ID,
+  BUILT_IN_SHELTERS,
+  parsePetfinderDisplayId,
+} from '../../data/shelters';
 import {
   adaptMeowListingToCats,
+  adaptShelterListingToCats,
   computeAgeSizeScale,
   getAgeLifeStage,
   linkCrossReferencedBondedPairs,
+  parseAgeMonths,
 } from '../catProfileAdapter';
-import { reconcileMeowRoster } from '../../lib/catStore';
+import {
+  deleteCat,
+  getAutoSyncEnabled,
+  getAvailableShelters,
+  getCachedCatsForShelter,
+  getCachedMeowCats,
+  getSelectedShelterId,
+  reconcileMeowRoster,
+  saveCatVisualOverride,
+  setAutoSyncEnabled,
+  setSelectedShelterId,
+  upsertManualCat,
+} from '../../lib/catStore';
 import { buildShadedRamp, hexToRgb, rgbToHex, rgbToHsl } from '../spriteCompositor';
 import { buildModularSpriteLayers, SPRITE_SIZE } from '../../assets/sprites/pixelLayers';
 import {
+  applyFastDartReaction,
   applyHandFeed,
   applyPetGesture,
   applyWandWave,
@@ -19,18 +44,23 @@ import {
   evaluatePickupAttempt,
   resolveRoomCollisions,
   ROOM_LANDMARKS,
+  ROOM_PERCHES,
   tickCatAI,
+  triggerPerchJump,
   triggerSnapCall,
 } from '../behaviorEngine';
 import { updateBondedDynamics } from '../bondedSystem';
 import { GestureDetector, resolvePetZone } from '../gestureDetector';
+import { soundEngine } from '../soundEngine';
 import {
   analyzeCatPixels,
   applyMaskBrushStroke,
   buildExactCatPixelGrid,
   decontaminateEdgeColors,
+  getContainedImageNormPoint,
   labToRgb,
   refineNeuralCatMask,
+  resetSessionMask,
   rgbToLab,
   type PreparedCatSession,
 } from '../catPixelator';
@@ -243,6 +273,7 @@ describe('User 30x30 Pixilart Modular Compositor', () => {
       'purr_lean',
       'belly_up',
       'hiss',
+      'jump',
     ] as const;
 
     for (const pose of allPoses) {
@@ -593,22 +624,28 @@ describe('Exact Cat-Only Pixelator (Cat Isolation, Eye Extraction & Zero BG Blee
     expect(trimmedBlanket[92 * 100 + 68]).toBe(0); // clinging beige blanket wedge trimmed!
     expect(trimmedBlanket[52 * 100 + 45]).toBe(1); // core black cat preserved!
 
-    // 6. Interactive Keep/Erase mask brush modifies mask cleanly
+    // 6. Interactive Keep/Erase mask brush modifies mask cleanly & resetSessionMask restores BOTH mask + alphaMatte
     const mockSession: PreparedCatSession = {
       width: 100,
       height: 100,
       originalRgba: fringeImg,
       initialAlphaMatte: new Uint8Array(fringeAlpha),
-      alphaMatte: fringeAlpha,
+      alphaMatte: new Uint8Array(fringeAlpha),
       initialCatMask: new Uint8Array(fringeMask),
       catMask: new Uint8Array(fringeMask),
       previewDataUrl: '',
       usedNeuralAI: true,
       modelUsed: 'isnet_fp16',
     };
+    expect(mockSession.alphaMatte[5 * 100 + 5]).toBe(0);
+    applyMaskBrushStroke(mockSession, 0.05, 0.05, 0.06, true);
+    expect(mockSession.catMask[5 * 100 + 5]).toBe(1);
+    expect(mockSession.alphaMatte[5 * 100 + 5]).toBe(255);
     applyMaskBrushStroke(mockSession, 0.5, 0.5, 0.08, false);
     expect(mockSession.catMask[50 * 100 + 50]).toBe(0);
-    applyMaskBrushStroke(mockSession, 0.5, 0.5, 0.08, true);
+    resetSessionMask(mockSession);
+    expect(mockSession.catMask[5 * 100 + 5]).toBe(0);
+    expect(mockSession.alphaMatte[5 * 100 + 5]).toBe(0);
     expect(mockSession.catMask[50 * 100 + 50]).toBe(1);
   });
 
@@ -714,5 +751,478 @@ describe('Realistic Multi-Cat Separation, Obstacle Avoidance & Anti-Glitch Play'
     expect(Math.hypot(dewey.x - louie.x, dewey.z - louie.z)).toBeGreaterThanOrEqual(1.85);
     expect(Math.hypot(dewey.x - ROOM_LANDMARKS.foodBowl.x, dewey.z - ROOM_LANDMARKS.foodBowl.z)).toBeGreaterThanOrEqual(0.88);
     expect(Math.hypot(louie.x - ROOM_LANDMARKS.foodBowl.x, louie.z - ROOM_LANDMARKS.foodBowl.z)).toBeGreaterThanOrEqual(0.88);
+  });
+
+  it('walks to base, crouches, and climbs tier-by-tier onto the coffee table and cat tree without floor clipping', () => {
+    const mario = createCatRuntimeEntity(byName.get('Mario')!, 0);
+    const luigi = createCatRuntimeEntity(byName.get('Luigi')!, 1);
+    mario.stats.stress = 5;
+    luigi.stats.stress = 5;
+    mario.stats.energy = 90;
+    luigi.stats.energy = 90;
+
+    // 1. Tap the Coffee Table — closest cat walks to table front, crouches, then hops up!
+    const startedTable = triggerPerchJump([mario, luigi], 'table_top', noopEmote);
+    expect(startedTable).toBe(true);
+    const climber1 = mario.state === 'CLIMBING' ? mario : luigi;
+    let sawCrouch = false;
+    let sawJump = false;
+    for (let i = 0; i < 45; i++) {
+      tickCatAI(
+        climber1,
+        {
+          player: { x: 0, z: 2, yaw: 0, crouching: false, speed: 0 },
+          allCats: [mario, luigi],
+          floorObjects: [],
+          emitEmote: noopEmote,
+        },
+        0.1
+      );
+      if (climber1.animState === 'pounce') sawCrouch = true;
+      if (climber1.state === 'JUMPING') sawJump = true;
+    }
+    expect(sawCrouch).toBe(true);
+    expect(sawJump).toBe(true);
+    expect(climber1.state).toBe('ON_PERCH');
+    expect(climber1.perchId).toBe('table_top');
+    expect(climber1.y).toBeCloseTo(ROOM_PERCHES.table_top.y, 2);
+
+    // 2. Tap the Cat Tree Top Perch — second cat walks to base and climbs tier-by-tier (lower -> mid -> top)!
+    const startedTree = triggerPerchJump([mario, luigi], 'cat_tree_top', noopEmote);
+    expect(startedTree).toBe(true);
+    const climber2 = climber1 === mario ? luigi : mario;
+    const visitedPerches = new Set<string>();
+    for (let i = 0; i < 80; i++) {
+      tickCatAI(
+        climber2,
+        {
+          player: { x: 0, z: 2, yaw: 0, crouching: false, speed: 0 },
+          allCats: [mario, luigi],
+          floorObjects: [],
+          emitEmote: noopEmote,
+        },
+        0.1
+      );
+      if (climber2.perchId) visitedPerches.add(climber2.perchId);
+    }
+    expect(visitedPerches.has('cat_tree_lower')).toBe(true);
+    expect(visitedPerches.has('cat_tree_mid')).toBe(true);
+    expect(climber2.state).toBe('ON_PERCH');
+    expect(climber2.perchId).toBe('cat_tree_top');
+
+    // 3. Floor cat cannot clip through cat tree base or walk onto back wallpaper
+    const tucker = createCatRuntimeEntity(byName.get('Tucker')!, 0);
+    tucker.state = 'WATCHING';
+    tucker.x = 6.5;
+    tucker.z = 12.5;
+    resolveRoomCollisions([tucker], [], 0.1);
+    expect(tucker.z).toBeLessThanOrEqual(8.36);
+  });
+});
+
+describe('Bug-Audit Regression Suite (Logic, State Machines, Store & Pixelator Geometry)', () => {
+  const noopEmote = () => {};
+  const meowCats = getBundledMeowCats();
+  const byName = new Map(meowCats.map((c) => [c.name, c]));
+
+  it('triggers pickup hold cleanly even after the 450ms sample window evicts earlier samples', () => {
+    const detector = new GestureDetector();
+    detector.beginPress('cat-1', 200, 300, 0);
+    detector.recordMove(201, 300, 200);
+    detector.recordMove(199, 301, 450);
+    detector.recordMove(200, 300, 620);
+    const lift = detector.recordMove(204, 260, 680);
+    expect(lift.pickupTriggered).toBe(true);
+  });
+
+  it('does NOT mistake foster/residence durations for cat age and falls back to physical.color for bonded pairs without color text', () => {
+    expect(parseAgeMonths('She spent 3 months in foster care and lived with dogs for 2 years.', 'Senior')).toBe(120);
+    expect(parseAgeMonths('Has waited 5 months for a home.', 'Adult')).toBe(36);
+    expect(parseAgeMonths('Meet Whiskers, a 7-month-old tabby.', 'Kitten')).toBe(7);
+    expect(parseAgeMonths('Mittens is about 9 months and very sweet.', 'Kitten')).toBe(9);
+    expect(parseAgeMonths('They are 11 years old.', 'Adult')).toBe(132);
+
+    const pair = adaptMeowListingToCats({
+      animalId: 'pair-color-fallback',
+      animalName: 'Salt & Pepper',
+      primaryPhotoId: null,
+      description: 'Salt and Pepper are sweet 2-year-old bonded best friends who love naps.',
+      physical: {
+        sex: 'Female',
+        age: { label: 'Adult' },
+        breed: { primary: 'Domestic Short Hair' },
+        color: { primary: 'White', secondary: 'Black' },
+      },
+    });
+    expect(pair).toHaveLength(2);
+    expect(pair[0].visual_config.primary_hex).toBe('#F1EDE6');
+    expect(pair[1].visual_config.primary_hex).toBe('#1D1D22');
+
+    expect(byName.get('Natasha')!.visual_config.primary_hex).toBe('#8B8D92');
+    expect(byName.get('Vera')!.visual_config.primary_hex).toBe('#F4EFE6');
+  });
+
+  it('allows a solo cat to walk to and actually eat from the food bowl without colliding with minBowlDist', () => {
+    const tucker = createCatRuntimeEntity(byName.get('Tucker')!, 0);
+    tucker.x = 2.0;
+    tucker.z = 7.6;
+    tucker.stats.hunger = 65;
+    tucker.stats.stress = 5;
+    const bowl = {
+      kind: 'food_bowl' as const,
+      id: 'main-bowl',
+      x: ROOM_LANDMARKS.foodBowl.x,
+      z: ROOM_LANDMARKS.foodBowl.z,
+      foodId: 'wet_pate' as const,
+      active: true,
+    };
+
+    for (let i = 0; i < 80; i++) {
+      tickCatAI(
+        tucker,
+        {
+          player: { x: 0, z: 2, yaw: 0, crouching: true, speed: 0 },
+          allCats: [tucker],
+          floorObjects: [bowl],
+          emitEmote: noopEmote,
+        },
+        0.1
+      );
+      resolveRoomCollisions([tucker], [bowl], 0.1);
+    }
+
+    expect(tucker.stats.hunger).toBeLessThan(40);
+    expect(Math.hypot(tucker.x - bowl.x, tucker.z - bowl.z)).toBeGreaterThanOrEqual(0.88);
+  });
+
+  it('pauses USING_LITTER / ON_CAT_BED / MISCHIEF timers while cat is still walking to the landmark', () => {
+    const tucker = createCatRuntimeEntity(byName.get('Tucker')!, 0);
+    tucker.state = 'USING_LITTER';
+    tucker.x = 6.0;
+    tucker.z = 4.0;
+    tucker.targetX = ROOM_LANDMARKS.litterTray.x;
+    tucker.targetZ = ROOM_LANDMARKS.litterTray.z;
+    tucker.stateTimer = 5.0;
+
+    for (let i = 0; i < 30; i++) {
+      tickCatAI(
+        tucker,
+        {
+          player: { x: 0, z: 2, yaw: 0, crouching: false, speed: 0 },
+          allCats: [tucker],
+          floorObjects: [],
+          emitEmote: noopEmote,
+        },
+        0.1
+      );
+    }
+    expect(tucker.state).toBe('USING_LITTER');
+    expect(tucker.stateTimer).toBeGreaterThanOrEqual(5.0);
+    expect(tucker.animState).toBe('walk');
+  });
+
+  it('blocks petting during OVERSTIMULATED & USING_LITTER, preserves ON_CAT_BED height, and enforces voice cue for visually impaired cats', () => {
+    const tucker = createCatRuntimeEntity(byName.get('Tucker')!, 0);
+    tucker.state = 'OVERSTIMULATED';
+    tucker.stats.trust = 20;
+    applyPetGesture(tucker, 'chin', 'STROKE', 0.5, noopEmote);
+    expect(tucker.state).toBe('OVERSTIMULATED');
+    expect(tucker.stats.trust).toBe(20);
+
+    tucker.state = 'USING_LITTER';
+    tucker.stats.trust = 20;
+    applyPetGesture(tucker, 'back', 'STROKE', 0.5, noopEmote);
+    expect(tucker.state).toBe('USING_LITTER');
+    expect(tucker.stats.trust).toBe(20);
+
+    const natasha = createCatRuntimeEntity(byName.get('Natasha')!, 0);
+    expect(natasha.state).toBe('ON_CAT_BED');
+    const bedY = natasha.y;
+    applyPetGesture(natasha, 'chin', 'STROKE', 0.4, noopEmote);
+    expect(natasha.state).toBe('ON_CAT_BED');
+    expect(natasha.y).toBe(bedY);
+
+    const blindProfile = adaptMeowListingToCats({
+      animalId: 'blind-test',
+      animalName: 'Starlight',
+      primaryPhotoId: null,
+      description: 'Starlight is a 4-year-old blind gentle tabby who loves calm voices.',
+      physical: { sex: 'Female', age: { label: 'Adult' }, breed: { primary: 'Domestic Short Hair' } },
+    })[0];
+    const starlight = createCatRuntimeEntity(blindProfile, 0);
+    starlight.state = 'WATCHING';
+    const stressBefore = starlight.stats.stress;
+    applyPetGesture(starlight, 'chin', 'STROKE', 0.3, noopEmote);
+    expect(starlight.stats.stress).toBeGreaterThan(stressBefore);
+    expect(starlight.isBeingPetted).toBe(false);
+
+    starlight.stats.stress = 10;
+    triggerSnapCall([starlight], { x: 0, z: 4, yaw: 0, crouching: true, speed: 0 }, noopEmote);
+    expect((starlight.heardVoiceUntil ?? 0) > Date.now()).toBe(true);
+    const trustBefore = starlight.stats.trust;
+    applyPetGesture(starlight, 'chin', 'STROKE', 0.4, noopEmote);
+    expect(starlight.stats.trust).toBeGreaterThan(trustBefore);
+    expect(starlight.isBeingPetted).toBe(true);
+
+    starlight.state = 'HELD';
+    const heldStress = starlight.stats.stress;
+    applyFastDartReaction(starlight, noopEmote);
+    expect(starlight.state).toBe('HELD');
+    expect(starlight.stats.stress).toBe(heldStress);
+  });
+
+  it('keeps food bowl active while bonded partner is still eating, aborts grooming if partner leaves, and avoids social-buff spam', () => {
+    const natasha = createCatRuntimeEntity(byName.get('Natasha')!, 0);
+    const vera = createCatRuntimeEntity(byName.get('Vera')!, 1);
+    const bowl = {
+      kind: 'food_bowl' as const,
+      id: 'main-bowl',
+      x: ROOM_LANDMARKS.foodBowl.x,
+      z: ROOM_LANDMARKS.foodBowl.z,
+      foodId: 'wet_pate' as const,
+      active: true,
+    };
+
+    natasha.state = 'EATING';
+    natasha.x = bowl.x - 1.12;
+    natasha.z = bowl.z;
+    natasha.stats.hunger = 5;
+    vera.state = 'EATING';
+    vera.x = bowl.x + 1.12;
+    vera.z = bowl.z;
+    vera.stats.hunger = 45;
+
+    tickCatAI(
+      natasha,
+      {
+        player: { x: 0, z: 2, yaw: 0, crouching: true, speed: 0 },
+        allCats: [natasha, vera],
+        floorObjects: [bowl],
+        emitEmote: noopEmote,
+      },
+      0.2
+    );
+    expect(natasha.state).toBe('WATCHING');
+    expect(bowl.active).toBe(true);
+
+    natasha.state = 'GROOMING_PARTNER';
+    natasha.stateTimer = 8;
+    vera.state = 'USING_LITTER';
+    tickCatAI(
+      natasha,
+      {
+        player: { x: 0, z: 2, yaw: 0, crouching: true, speed: 0 },
+        allCats: [natasha, vera],
+        floorObjects: [bowl],
+        emitEmote: noopEmote,
+      },
+      0.1
+    );
+    expect(natasha.state).toBe('WATCHING');
+
+    natasha.state = 'WATCHING';
+    vera.state = 'WATCHING';
+    natasha.stats.trust = 40;
+    natasha.stats.stress = 10;
+    vera.stats.stress = 20;
+    natasha.x = 0;
+    natasha.z = 8;
+    vera.x = 1.0;
+    vera.z = 8;
+    natasha.socialBuffActive = false;
+    vera.socialBuffActive = false;
+    natasha.bondedActionCooldown = 99;
+    vera.bondedActionCooldown = 99;
+
+    const braverEmotes: string[] = [];
+    const captureEmote = (_id: string, _sym: string, caption?: string) => {
+      if (caption?.includes('braver')) braverEmotes.push(caption);
+    };
+    updateBondedDynamics([natasha, vera], 0, 2, 0.1, captureEmote);
+    updateBondedDynamics([natasha, vera], 0, 2, 0.1, captureEmote);
+    updateBondedDynamics([natasha, vera], 0, 2, 0.1, captureEmote);
+    expect(vera.socialBuffActive).toBe(true);
+    expect(braverEmotes).toHaveLength(1);
+  });
+
+  it('maintains symmetric 1-to-1 bonded links on edit/delete and keeps deleted MEOW cats dismissed across syncs', async () => {
+    const store = new Map<string, string>();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+      },
+    };
+    try {
+      const tucker = byName.get('Tucker')!;
+      const reeses = byName.get('Reeses')!;
+
+      const { cat: catA } = await upsertManualCat({
+        ...tucker,
+        id: 'manual-test-a',
+        name: 'TestA',
+        source: 'manual',
+        bonded_partner_id: tucker.id,
+        bonded_role: 'mutual_pair',
+      });
+      let roster = getCachedMeowCats();
+      expect(roster.find((c) => c.id === tucker.id)?.bonded_partner_id).toBe(catA.id);
+
+      await upsertManualCat({
+        ...catA,
+        bonded_partner_id: reeses.id,
+        bonded_role: 'mutual_pair',
+      });
+      roster = getCachedMeowCats();
+      expect(roster.find((c) => c.id === tucker.id)?.bonded_partner_id).toBeNull();
+      expect(roster.find((c) => c.id === reeses.id)?.bonded_partner_id).toBe(catA.id);
+
+      await deleteCat(catA.id);
+      roster = getCachedMeowCats();
+      expect(roster.find((c) => c.id === catA.id)).toBeUndefined();
+      expect(roster.find((c) => c.id === reeses.id)?.bonded_partner_id).toBeNull();
+
+      await deleteCat(tucker.id);
+      const rawV4 = JSON.parse(store.get('cat_interact_shelters_v4')!);
+      const wa119 = rawV4.byShelter.wa119;
+      const reconciled = reconcileMeowRoster(
+        meowCats,
+        {
+          meowCats: wa119.cats,
+          manualCats: rawV4.manualCats,
+          overrides: wa119.overrides,
+          knownMeowIds: wa119.knownIds,
+          dismissedMeowIds: wa119.dismissedIds,
+          lastSyncedAt: wa119.lastSyncedAt,
+        },
+        '2026-12-21T02:00:00Z'
+      );
+      expect(reconciled.mergedCats.find((c) => c.id === tucker.id)).toBeUndefined();
+      expect(reconciled.newlyAdded).toHaveLength(0);
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  });
+
+  it('computes exact letterboxed coordinates for object-fit:contain images and syncs soundEngine mute state', () => {
+    const portraitImg = {
+      naturalWidth: 100,
+      naturalHeight: 200,
+      getBoundingClientRect: () => ({ left: 10, top: 20, width: 100, height: 100 }),
+    };
+    expect(getContainedImageNormPoint(20, 70, portraitImg)).toBeNull();
+    const mid = getContainedImageNormPoint(60, 70, portraitImg);
+    expect(mid).not.toBeNull();
+    expect(mid!.nx).toBeCloseTo(0.5, 4);
+    expect(mid!.ny).toBeCloseTo(0.5, 4);
+    const leftEdge = getContainedImageNormPoint(35, 20, portraitImg);
+    expect(leftEdge!.nx).toBeCloseTo(0, 4);
+    expect(leftEdge!.ny).toBeCloseTo(0, 4);
+
+    soundEngine.setMuted(true);
+    expect(soundEngine.isMuted()).toBe(true);
+    soundEngine.setMuted(false);
+    expect(soundEngine.isMuted()).toBe(false);
+  });
+});
+
+describe('Multi-Shelter Pulling, Shelter Switcher & Auto-Sync Store', () => {
+  it('parses Petfinder shelter IDs from both raw codes and Petfinder member URLs', () => {
+    expect(parsePetfinderDisplayId('WA119')).toBe('WA119');
+    expect(parsePetfinderDisplayId('  wa40  ')).toBe('WA40');
+    expect(
+      parsePetfinderDisplayId(
+        'https://www.petfinder.com/member/us/wa/shoreline/seattle-area-feline-rescue-wa40/'
+      )
+    ).toBe('WA40');
+    expect(
+      parsePetfinderDisplayId('https://www.petfinder.com/member/us/or/hood-river/columbia-or20?tab=cats')
+    ).toBe('OR20');
+    expect(parsePetfinderDisplayId('not-a-shelter')).toBeNull();
+    expect(parsePetfinderDisplayId('')).toBeNull();
+  });
+
+  it('loads real bundled snapshots for multiple shelters and attaches accurate shelter metadata', () => {
+    expect(BUILT_IN_SHELTERS.length).toBeGreaterThanOrEqual(6);
+
+    const safeCats = getBundledCatsForShelter('wa40');
+    const kitsapCats = getBundledCatsForShelter('wa41');
+    const allCats = getBundledCatsForShelter(ALL_SHELTERS_ID);
+
+    expect(safeCats.length).toBeGreaterThan(0);
+    expect(kitsapCats.length).toBeGreaterThan(0);
+    expect(allCats.length).toBeGreaterThan(safeCats.length + kitsapCats.length);
+
+    expect(safeCats[0].shelter_id).toBe('wa40');
+    expect(safeCats[0].shelter_name).toBe('Seattle Area Feline Rescue');
+    expect(safeCats[0].source).toBe('shelter_sync');
+
+    const adaptedCustom = adaptShelterListingToCats(
+      {
+        animalId: 'custom-cat-1',
+        animalName: 'Mochi',
+        primaryPhotoId: null,
+        description: 'Mochi is a 1-year-old calico sweetheart who loves wand toys.',
+        physical: { sex: 'Female', age: { label: 'Young' }, breed: { primary: 'Domestic Short Hair' } },
+      },
+      {},
+      {
+        id: 'or20',
+        name: 'Columbia Gorge Humane Society',
+        location: 'Hood River, OR',
+      }
+    );
+    expect(adaptedCustom).toHaveLength(1);
+    expect(adaptedCustom[0].shelter_id).toBe('or20');
+    expect(adaptedCustom[0].shelter_name).toBe('Columbia Gorge Humane Society');
+    expect(adaptedCustom[0].source).toBe('shelter_sync');
+  });
+
+  it('persists selected shelter, supports All Shelters view, and toggles auto-sync state', () => {
+    const store = new Map<string, string>();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+      },
+    };
+    try {
+      expect(getAvailableShelters().length).toBe(BUILT_IN_SHELTERS.length);
+      expect(getSelectedShelterId()).toBe('wa119');
+      expect(getAutoSyncEnabled()).toBe(true);
+
+      setSelectedShelterId('wa40');
+      expect(getSelectedShelterId()).toBe('wa40');
+      const safeRoster = getCachedCatsForShelter('wa40');
+      expect(safeRoster.length).toBeGreaterThan(0);
+      expect(safeRoster.every((c) => c.shelter_id === 'wa40')).toBe(true);
+
+      setSelectedShelterId(ALL_SHELTERS_ID);
+      expect(getSelectedShelterId()).toBe(ALL_SHELTERS_ID);
+      const allRoster = getCachedCatsForShelter(ALL_SHELTERS_ID);
+      expect(allRoster.length).toBeGreaterThan(safeRoster.length);
+
+      setAutoSyncEnabled(false);
+      expect(getAutoSyncEnabled()).toBe(false);
+      setAutoSyncEnabled(true);
+      expect(getAutoSyncEnabled()).toBe(true);
+
+      // Visual pixelator override persists even for a bundled non-MEOW shelter cat before live sync!
+      const kitsapCat = getBundledCatsForShelter('wa41')[0];
+      expect(kitsapCat).toBeDefined();
+      saveCatVisualOverride(kitsapCat.id, {
+        pixelated_cutout_url: 'data:image/png;base64,iVBORw0KGgo=',
+        use_pixelated_cutout: true,
+      });
+      const kitsapAfter = getCachedCatsForShelter('wa41').find((c) => c.id === kitsapCat.id);
+      expect(kitsapAfter?.visual_config.use_pixelated_cutout).toBe(true);
+      expect(kitsapAfter?.visual_config.pixelated_cutout_url).toBe('data:image/png;base64,iVBORw0KGgo=');
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
   });
 });

@@ -409,7 +409,7 @@ export function RescueIntakeForm({
             {editingCat ? `Customize Resident: ${editingCat.name}` : 'Rescue Intake & Exact Cat Pixelator'}
           </h1>
           <p style={{ margin: 0, color: 'var(--ink-muted)' }}>
-            MEOW Cat Rescue adoptable cats auto-sync automatically. Use this portal to pixelate
+            Connected shelter cats auto-sync automatically. Use this portal to pixelate
             exact cat cutouts, fine-tune age-resized sprites, or add a custom rescue cat.
           </p>
         </div>
@@ -429,8 +429,8 @@ export function RescueIntakeForm({
                 const res = await onForceMeowSync();
                 setStatusMessage(
                   res.newlyAdded.length > 0
-                    ? `Synced MEOW Cat Rescue (${res.cats.length} cats) — auto-added: ${res.newlyAdded.map((c) => c.name).join(', ')}!`
-                    : `Synced live with MEOW Cat Rescue — ${res.cats.length} adoptable cats up to date!`
+                    ? `Synced live shelter (${res.cats.length} cats) — auto-added: ${res.newlyAdded.map((c) => c.name).join(', ')}!`
+                    : `Synced live shelter — ${res.cats.length} adoptable cats up to date!`
                 );
               } finally {
                 setSyncingMeow(false);
@@ -438,7 +438,7 @@ export function RescueIntakeForm({
             }}
           >
             <RefreshCw size={15} aria-hidden="true" />
-            {syncingMeow ? 'Syncing MEOW...' : 'Sync Live from MEOW Cat Rescue'}
+            {syncingMeow ? 'Syncing Shelter...' : 'Sync Live Shelter Cats'}
           </button>
         </div>
       </div>
@@ -1204,7 +1204,7 @@ export function RescueIntakeForm({
 
           <div className="card-panel">
             <h2 style={{ margin: '0 0 0.65rem', fontSize: '1rem' }}>
-              MEOW Cat Rescue Roster ({cats.length})
+              Active Shelter Roster ({cats.length})
             </h2>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', maxHeight: 340, overflowY: 'auto' }}>
               {cats.map((c) => (

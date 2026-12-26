@@ -3,6 +3,9 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches: [main]
+  schedule:
+    # Auto-sync all built-in cat shelters every 6 hours
+    - cron: '0 */6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -29,6 +32,10 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Auto-sync live shelter snapshots
+        run: npm run sync:shelters
+        continue-on-error: true
 
       - name: Build
         run: npm run build
