@@ -34,7 +34,7 @@ import { SPRITE_SIZE } from '../../assets/sprites/pixelLayers';
 import { soundEngine } from '../../engine/soundEngine';
 import { FOOD_CATALOG, TOY_CATALOG } from '../../data/starterCats';
 import { RoomHUD, type RoomAmbiance } from './RoomHUD';
-import { VirtualJoystick } from './VirtualJoystick';
+import { VirtualJoystick, detectTouchOrCompactDevice } from './VirtualJoystick';
 import cozyRoomPixelUrl from '../../assets/room/cozy_room_pixel.png';
 
 interface FirstPersonCanvasProps {
@@ -158,6 +158,7 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
 
   const pointerStateRef = useRef({
     down: false,
+    pointerId: null as number | null,
     x: 0,
     y: 0,
     lastX: 0,
@@ -175,9 +176,27 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
   const [muted, setMuted] = useState(() => soundEngine.isMuted());
   const [ambiance, setAmbiance] = useState<RoomAmbiance>('morning');
   const ambianceRef = useRef<RoomAmbiance>('morning');
+  const [showJoystick, setShowJoystick] = useState<boolean>(() => detectTouchOrCompactDevice());
+  const userToggledJoystickRef = useRef(false);
   const [activeHandToy, setActiveHandToy] = useState<'wand' | 'laser' | null>(null);
   const [hoverHint, setHoverHint] = useState<string | null>(null);
   const [cursorStyle, setCursorStyle] = useState<string>('default');
+
+  useEffect(() => {
+    const syncAutoJoystick = () => {
+      if (!userToggledJoystickRef.current) {
+        setShowJoystick(detectTouchOrCompactDevice());
+      }
+    };
+    const mqCoarse = window.matchMedia?.('(any-pointer: coarse)');
+    const mqNarrow = window.matchMedia?.('(max-width: 900px)');
+    mqCoarse?.addEventListener?.('change', syncAutoJoystick);
+    mqNarrow?.addEventListener?.('change', syncAutoJoystick);
+    return () => {
+      mqCoarse?.removeEventListener?.('change', syncAutoJoystick);
+      mqNarrow?.removeEventListener?.('change', syncAutoJoystick);
+    };
+  }, []);
 
   const setHandToy = useCallback((next: 'wand' | 'laser' | null) => {
     activeHandToyRef.current = next;
@@ -290,6 +309,7 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
       walkTargetRef.current = null;
       joyVecRef.current = { vx: 0, vy: 0 };
       pointerStateRef.current.down = false;
+      pointerStateRef.current.pointerId = null;
       pointerStateRef.current.targetCatId = null;
       draggingRef.current = null;
       gestureRef.current.reset();
@@ -1409,8 +1429,52 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
         y <= h.bounds.top + h.bounds.height
     );
 
+  const updateHandToyFromPointer = (
+    x: number,
+    y: number,
+    dx: number,
+    dy: number,
+    cw: number,
+    ch: number,
+    now: number
+  ) => {
+    handToyTrailRef.current.push({ x, y });
+    if (handToyTrailRef.current.length > 9) handToyTrailRef.current.shift();
+    const img = roomImgRef.current;
+    const imgW = img && img.naturalWidth > 0 ? img.naturalWidth : 336;
+    const imgH = img && img.naturalHeight > 0 ? img.naturalHeight : 189;
+    const vp = computeRoomViewport(cw, ch, imgW, imgH, playerRef.current);
+    const u = (x - vp.bgX) / vp.bgW;
+    const v = (y - vp.bgY) / vp.bgH;
+    const floorPt = screenToFloor(x, y, cw, ch);
+    const speed = Math.hypot(dx, dy) * 0.08;
+    if (floorPt) {
+      handToyWorldRef.current = {
+        x: floorPt.x,
+        y: 0,
+        z: Math.min(9.8, floorPt.z),
+        speed,
+        updatedAt: now,
+      };
+    } else if (v >= 0.25 && v < 0.62) {
+      // Waving the wand HIGH in the air — lets playful cats leap up to swat it!
+      const approxX = Math.max(-7.2, Math.min(7.2, ((u - 0.5) / 0.39) * 8.8));
+      const approxY = Math.max(1.2, Math.min(4.2, (0.72 - v) / 0.075));
+      handToyWorldRef.current = {
+        x: approxX,
+        y: approxY,
+        z: 7.4,
+        speed,
+        updatedAt: now,
+      };
+    }
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     soundEngine.unlock();
+    if (e.pointerType === 'touch' && !userToggledJoystickRef.current) {
+      setShowJoystick(true);
+    }
     if (e.button === 2) {
       setHandToy(null);
       draggingRef.current = null;
@@ -1419,10 +1483,16 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
       return;
     }
 
+    const ptr = pointerStateRef.current;
+    // Ignore secondary canvas fingers while one canvas touch is active so multi-touch stays clean
+    if (ptr.down && ptr.pointerId !== null && ptr.pointerId !== e.pointerId) {
+      return;
+    }
+
     const { x, y } = getCanvasPoint(e);
     const now = performance.now();
-    const ptr = pointerStateRef.current;
     ptr.down = true;
+    ptr.pointerId = e.pointerId;
     ptr.x = x;
     ptr.y = y;
     ptr.lastX = x;
@@ -1431,6 +1501,10 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
     ptr.vy = 0;
     ptr.lastPetAt = now;
     ptr.lastMoveAt = now;
+
+    if (activeHandToyRef.current) {
+      updateHandToyFromPointer(x, y, 0, 0, e.currentTarget.clientWidth, e.currentTarget.clientHeight, now);
+    }
 
     // Set down held cat by clicking floor
     const heldCat = catsRef.current.find((c) => c.state === 'HELD');
@@ -1556,9 +1630,12 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const ptr = pointerStateRef.current;
+    if (ptr.down && ptr.pointerId !== null && ptr.pointerId !== e.pointerId) {
+      return;
+    }
     const { x, y } = getCanvasPoint(e);
     const now = performance.now();
-    const ptr = pointerStateRef.current;
     const dx = x - ptr.lastX;
     const dy = y - ptr.lastY;
     const moveDt = Math.max(0.008, (now - ptr.lastMoveAt) / 1000);
@@ -1593,38 +1670,15 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
 
     if (activeHandToyRef.current) {
       setCursorStyle('none');
-      handToyTrailRef.current.push({ x, y });
-      if (handToyTrailRef.current.length > 9) handToyTrailRef.current.shift();
-      const cw = e.currentTarget.clientWidth;
-      const ch = e.currentTarget.clientHeight;
-      const img = roomImgRef.current;
-      const imgW = img && img.naturalWidth > 0 ? img.naturalWidth : 336;
-      const imgH = img && img.naturalHeight > 0 ? img.naturalHeight : 189;
-      const vp = computeRoomViewport(cw, ch, imgW, imgH, playerRef.current);
-      const u = (x - vp.bgX) / vp.bgW;
-      const v = (y - vp.bgY) / vp.bgH;
-      const floorPt = screenToFloor(x, y, cw, ch);
-      const speed = Math.hypot(dx, dy) * 0.08;
-      if (floorPt) {
-        handToyWorldRef.current = {
-          x: floorPt.x,
-          y: 0,
-          z: Math.min(9.8, floorPt.z),
-          speed,
-          updatedAt: now,
-        };
-      } else if (v >= 0.25 && v < 0.62) {
-        // Waving the wand HIGH in the air — lets playful cats leap up to swat it!
-        const approxX = Math.max(-7.2, Math.min(7.2, ((u - 0.5) / 0.39) * 8.8));
-        const approxY = Math.max(1.2, Math.min(4.2, (0.72 - v) / 0.075));
-        handToyWorldRef.current = {
-          x: approxX,
-          y: approxY,
-          z: 7.4,
-          speed,
-          updatedAt: now,
-        };
-      }
+      updateHandToyFromPointer(
+        x,
+        y,
+        dx,
+        dy,
+        e.currentTarget.clientWidth,
+        e.currentTarget.clientHeight,
+        now
+      );
       return;
     }
 
@@ -1689,11 +1743,13 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
     }
   };
 
-  const handlePointerCancel = () => {
+  const handlePointerCancel = (e?: React.PointerEvent<HTMLCanvasElement>) => {
     const ptr = pointerStateRef.current;
+    if (e && ptr.pointerId !== null && ptr.pointerId !== e.pointerId) return;
     draggingRef.current = null;
     setCursorStyle('default');
     ptr.down = false;
+    ptr.pointerId = null;
     ptr.targetCatId = null;
     gestureRef.current.reset();
     for (const c of catsRef.current) {
@@ -1702,8 +1758,9 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const { x, y } = getCanvasPoint(e);
     const ptr = pointerStateRef.current;
+    if (ptr.pointerId !== null && ptr.pointerId !== e.pointerId) return;
+    const { x, y } = getCanvasPoint(e);
     const dragged = draggingRef.current;
 
     if (dragged) {
@@ -1786,6 +1843,7 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
     }
 
     ptr.down = false;
+    ptr.pointerId = null;
     ptr.targetCatId = null;
     gestureRef.current.reset();
     for (const c of catsRef.current) {
@@ -1838,6 +1896,7 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
         crouching={crouching}
         muted={muted}
         ambiance={ambiance}
+        showJoystick={showJoystick}
         activeHandToy={activeHandToy}
         hoverHint={hoverHint}
         onToggleMute={() => {
@@ -1845,6 +1904,10 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
           const next = !muted;
           setMuted(next);
           soundEngine.setMuted(next);
+        }}
+        onToggleJoystick={() => {
+          userToggledJoystickRef.current = true;
+          setShowJoystick((prev) => !prev);
         }}
         onCycleAmbiance={() => {
           setAmbiance((prev) =>
@@ -1859,9 +1922,13 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
           cupboardOpenRef.current = false;
           setHoverHint(
             next === 'laser'
-              ? 'Aim Red Dot Laser with your mouse · Right-click or Esc to put away'
+              ? showJoystick
+                ? 'Drag on screen to aim Red Dot Laser · Tap × to put away'
+                : 'Aim Red Dot Laser with your mouse · Right-click or Esc to put away'
               : next === 'wand'
-                ? 'Wave Feather Wand with your mouse · Right-click or Esc to put away'
+                ? showJoystick
+                  ? 'Drag on screen to wave Feather Wand · Tap × to put away'
+                  : 'Wave Feather Wand with your mouse · Right-click or Esc to put away'
                 : null
           );
         }}
@@ -1898,6 +1965,7 @@ export function FirstPersonCanvas({ profiles }: FirstPersonCanvasProps) {
       />
 
       <VirtualJoystick
+        visible={showJoystick}
         crouching={crouching}
         onMoveVector={(vx, vy) => {
           joyVecRef.current = { vx, vy };

@@ -18,13 +18,23 @@ export function PixelAuditBench({ cats }: { cats: CatProfile[] }) {
   useEffect(() => {
     if (startedRef.current || cats.length === 0) return;
     startedRef.current = true;
+    const hashQuery = window.location.hash.includes('?')
+      ? window.location.hash.slice(window.location.hash.indexOf('?'))
+      : window.location.search;
+    const params = new URLSearchParams(hashQuery);
+    const startIdx = Math.max(0, Number(params.get('start') || 0) || 0);
+    const limitCount = Number(params.get('limit') || 0) || 0;
+
     const seen = new Set<string>();
-    const unique: AuditRow[] = [];
+    let unique: AuditRow[] = [];
     for (const c of cats) {
       const p = getPixelatorPhotoUrls(c.photo_url)[0];
       if (!p || seen.has(p)) continue;
       seen.add(p);
       unique.push({ name: c.name, photoUrl: p });
+    }
+    if (startIdx > 0 || limitCount > 0) {
+      unique = unique.slice(startIdx, limitCount > 0 ? startIdx + limitCount : undefined);
     }
     setRows(unique);
 

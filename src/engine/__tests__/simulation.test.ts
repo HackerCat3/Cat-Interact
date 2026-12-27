@@ -16,6 +16,7 @@ import {
   adaptShelterListingToCats,
   computeAgeSizeScale,
   getAgeLifeStage,
+  inferAdaptiveProfile,
   linkCrossReferencedBondedPairs,
   parseAgeMonths,
 } from '../catProfileAdapter';
@@ -674,6 +675,126 @@ describe('Exact Cat-Only Pixelator (Cat Isolation, Eye Extraction & Zero BG Blee
     );
     expect(calico.pattern_type).toBe('blotchy_calico');
   });
+
+  it('prevents orange-and-white calico misclassification, rejects black-fur blue glare, preserves tuxedo white paws, prunes dangling straws, detects heterochromia & dark noses, and protects bottom-edge cats', () => {
+    // 1. Orange & White cat with warm pinkish-tan shading (Milky Way) -> bicolor, NOT blotchy_calico!
+    const orangeWhite = makeImg((x, y) => {
+      const inside = ((x - 50) / 28) ** 2 + ((y - 52) / 32) ** 2 <= 1;
+      if (!inside) return [60, 155, 82];
+      if (y < 36) return [188, 154, 116]; // warm orange ears/crown
+      if (x > 64 && y > 50) return [162, 135, 129]; // warm pinkish-tan shaded fur (NOT cool gray!)
+      return [196, 192, 184]; // soft indoor white body
+    });
+    const owRes = analyzeCatPixels(orangeWhite, 100, 100);
+    expect(owRes.pattern_type).toBe('bicolor');
+
+    // 2. Jet-black cat with cool blue-gray specular glare (#62727C) AND bright green eyes (Sailor!)
+    // Must detect the green eyes, NEVER the blue-gray specular glare, and never tag exterior black fur corners as pupil!
+    const blackGlare = makeImg((x, y) => {
+      const inside = ((x - 50) / 28) ** 2 + ((y - 52) / 32) ** 2 <= 1;
+      if (!inside) return [212, 206, 198];
+      // Two cool blue-gray specular reflections on glossy black chest (NO enclosed pupil!)
+      if (y >= 64 && y <= 70 && ((x >= 38 && x <= 44) || (x >= 56 && x <= 62))) {
+        return [98, 114, 124];
+      }
+      // Real bright green eyes with dark vertical slit pupils!
+      if (y >= 36 && y <= 42 && ((x >= 39 && x <= 46) || (x >= 54 && x <= 61))) {
+        if (x === 42 || x === 43 || x === 57 || x === 58) return [14, 14, 16];
+        return [102, 208, 132];
+      }
+      return [18, 18, 22];
+    });
+    const bgMask = new Uint8Array(100 * 100);
+    for (let y = 0; y < 100; y++) {
+      for (let x = 0; x < 100; x++) {
+        if (((x - 50) / 28) ** 2 + ((y - 52) / 32) ** 2 <= 1) bgMask[y * 100 + x] = 1;
+      }
+    }
+    const sailorRes = analyzeCatPixels(blackGlare, 100, 100, 54, bgMask);
+    expect(sailorRes.eyesDetectedCount).toBe(2);
+    expect(sailorRes.eye_hex).toBeDefined();
+    const sailorEyeRgb = hexToRgb(sailorRes.eye_hex!);
+    expect(sailorEyeRgb.g).toBeGreaterThan(sailorEyeRgb.b + 30); // Vivid green, NOT blue-gray glare!
+    // Exterior corner outside the eye must NOT be tagged as pupil (2)
+    expect(sailorRes.eyeMask[35 * 100 + 38]).toBe(0);
+
+    // 3. Tuxedo cat white paws sitting on beige blanket MUST be protected by multi-coat core modeling,
+    // while a dangling yellow straw on a narrow 2px neck on a black cat MUST be pruned!
+    const tuxImg = makeImg((x, y) => {
+      const inCat = ((x - 50) / 26) ** 2 + ((y - 54) / 36) ** 2 <= 1;
+      if (inCat) {
+        // White chest + white bottom paws (touches bottom edge!)
+        if (x >= 40 && x <= 60 && y >= 50) return [240, 236, 228];
+        return [20, 20, 24];
+      }
+      return [222, 214, 200]; // light beige blanket
+    });
+    const tuxAlpha = new Uint8Array(100 * 100);
+    for (let y = 0; y < 100; y++) {
+      for (let x = 0; x < 100; x++) {
+        if (((x - 50) / 26) ** 2 + ((y - 54) / 36) ** 2 <= 1) tuxAlpha[y * 100 + x] = 255;
+      }
+    }
+    const tuxClean = refineNeuralCatMask(tuxImg, tuxAlpha, 100, 100, true);
+    expect(tuxClean[84 * 100 + 50]).toBe(1); // White paws preserved!
+
+    // Dangling yellow straw attached by a thin 2px bridge to a black cat
+    const strawImg = makeImg((x, y) => {
+      const inCat = ((x - 42) / 22) ** 2 + ((y - 52) / 30) ** 2 <= 1;
+      if (inCat) return [20, 19, 22];
+      const inBridge = y >= 72 && y <= 73 && x >= 62 && x <= 68;
+      const inStraw = y >= 70 && y <= 78 && x >= 69 && x <= 77;
+      if (inBridge || inStraw) return [218, 186, 86]; // bright yellow straw
+      return [225, 222, 216];
+    });
+    const strawAlpha = new Uint8Array(100 * 100);
+    for (let y = 0; y < 100; y++) {
+      for (let x = 0; x < 100; x++) {
+        const inCat = ((x - 42) / 22) ** 2 + ((y - 52) / 30) ** 2 <= 1;
+        const inBridge = y >= 72 && y <= 73 && x >= 62 && x <= 68;
+        const inStraw = y >= 70 && y <= 78 && x >= 69 && x <= 77;
+        strawAlpha[y * 100 + x] = inCat || inBridge || inStraw ? 255 : 0;
+      }
+    }
+    const strawClean = refineNeuralCatMask(strawImg, strawAlpha, 100, 100, true);
+    expect(strawClean[74 * 100 + 73]).toBe(0); // Dangling yellow straw pruned!
+    expect(strawClean[52 * 100 + 42]).toBe(1); // Black cat intact!
+
+    // 4. Odd-eyed (heterochromia) white cat with dark nose below eyes!
+    const oddEyed = makeImg((x, y) => {
+      const inside = ((x - 50) / 28) ** 2 + ((y - 52) / 32) ** 2 <= 1;
+      if (!inside) return [72, 165, 92];
+      // Left eye: ice blue with dark pupil
+      if (y >= 36 && y <= 43 && x >= 37 && x <= 45) {
+        if (x >= 40 && x <= 42 && y >= 37 && y <= 42) return [16, 16, 18];
+        return [122, 178, 228];
+      }
+      // Right eye: emerald green with dark pupil
+      if (y >= 36 && y <= 43 && x >= 55 && x <= 63) {
+        if (x >= 58 && x <= 60 && y >= 37 && y <= 42) return [16, 16, 18];
+        return [112, 206, 134];
+      }
+      // Dark leather nose centered below eyes
+      if (y >= 49 && y <= 52 && x >= 48 && x <= 52) {
+        return [32, 28, 30];
+      }
+      return [238, 234, 228];
+    });
+    const oddRes = analyzeCatPixels(oddEyed, 100, 100);
+    expect(oddRes.eyesDetectedCount).toBe(2);
+    expect(oddRes.nose_hex).toBeDefined();
+
+    // 5. Cat touching bottom-center edge in algorithmic BG removal is NOT eroded!
+    const bottomCat = makeImg((x, y) => {
+      const inBody = x >= 28 && x <= 72 && y >= 35; // touches y = 99!
+      if (inBody) return [165, 118, 72];
+      return [215, 222, 228];
+    });
+    const botRes = analyzeCatPixels(bottomCat, 100, 100);
+    expect(botRes.catMask[80 * 100 + 50]).toBe(1);
+    expect(botRes.catMask[98 * 100 + 50]).toBe(1);
+    expect(botRes.catMask[10 * 100 + 10]).toBe(0);
+  });
 });
 
 describe('Realistic Multi-Cat Separation, Obstacle Avoidance & Anti-Glitch Play', () => {
@@ -1224,5 +1345,171 @@ describe('Multi-Shelter Pulling, Shelter Switcher & Auto-Sync Store', () => {
     } finally {
       (globalThis as { window?: unknown }).window = prevWindow;
     }
+  });
+});
+
+describe('100% Bio-Faithful Personality Inference, Negation & Zero-Contradiction Audit', () => {
+  it('assigns exact bio-accurate traits to every MEOW Cat Rescue cat without false positives', () => {
+    const byName = new Map(getBundledMeowCats().map((c) => [c.name, c]));
+
+    // Dolly Purrton: lovebug, loves being held, lap cuddler, motorboat purr, diva — NOT defensive/spicy!
+    const dolly = byName.get('Dolly Purrton')!;
+    expect(dolly.personalities).toContain('affection_sponge');
+    expect(dolly.personalities).toContain('hold_tolerant');
+    expect(dolly.personalities).toContain('lap_seeker');
+    expect(dolly.personalities).toContain('calming_purrer');
+    expect(dolly.personalities).toContain('toy_fanatic');
+    expect(dolly.personalities).toContain('sassy_fickle');
+    expect(dolly.personalities).not.toContain('defensive_spicy');
+    expect(dolly.personalities).not.toContain('abrupt_boundary');
+
+    // Sailor: Velcro cuddler, loves being held, laps, loud purr AND clear abrupt overstimulation boundary
+    const sailor = byName.get('Sailor')!;
+    expect(sailor.personalities).toContain('affection_sponge');
+    expect(sailor.personalities).toContain('lap_seeker');
+    expect(sailor.personalities).toContain('hold_tolerant');
+    expect(sailor.personalities).toContain('calming_purrer');
+    expect(sailor.personalities).toContain('abrupt_boundary');
+    expect(sailor.personalities).toContain('play_bitey_rascal');
+
+    // Tucker: loves lots of pets & soft bedding, food-motivated, play-bitey love nips
+    const tucker = byName.get('Tucker')!;
+    expect(tucker.personalities).toContain('affection_sponge');
+    expect(tucker.personalities).toContain('play_bitey_rascal');
+    expect(tucker.personalities).toContain('tail_flick_warner');
+    expect(tucker.personalities).toContain('kneading_baker');
+    expect(tucker.personalities).toContain('food_motivated');
+
+    // Natasha & Vera: Natasha hates being held, settles in quickly, lap seeker, social anchor;
+    // Vera is slow to warm, headbutt greeter, bonded dependent, NOT a lap seeker!
+    const natasha = byName.get('Natasha')!;
+    const vera = byName.get('Vera')!;
+    expect(natasha.personalities).toContain('pickup_hater');
+    expect(natasha.personalities).toContain('instant_trust');
+    expect(natasha.personalities).toContain('lap_seeker');
+    expect(natasha.personalities).toContain('social_anchor');
+    expect(natasha.personalities).not.toContain('hold_tolerant');
+    expect(vera.personalities).toContain('slow_to_warm');
+    expect(vera.personalities).toContain('headbutt_greeter');
+    expect(vera.personalities).toContain('bonded_dependent');
+    expect(vera.personalities).toContain('partner_mirror');
+    expect(vera.personalities).not.toContain('lap_seeker');
+
+    // Reeses: vocal, neck/rump scratches, bossy/sassy, curious, social eater — NOT a lap seeker
+    const reeses = byName.get('Reeses')!;
+    expect(reeses.personalities).toContain('affection_sponge');
+    expect(reeses.personalities).toContain('vocal_extrovert');
+    expect(reeses.personalities).toContain('chin_scratch_addict');
+    expect(reeses.personalities).toContain('sassy_fickle');
+    expect(reeses.personalities).not.toContain('lap_seeker');
+
+    // Cady & Regina: Cady is shy trill-leader follower; Regina is bold playful anchor
+    const cady = byName.get('Cady')!;
+    const regina = byName.get('Regina')!;
+    expect(cady.personalities).toContain('shy_gentle');
+    expect(cady.personalities).toContain('slow_to_warm');
+    expect(cady.personalities).toContain('trill_leader');
+    expect(cady.personalities).toContain('bonded_dependent');
+    expect(regina.personalities).toContain('bold_adventurer');
+    expect(regina.personalities).toContain('social_anchor');
+    expect(regina.personalities).toContain('zoomie_sprinter');
+  });
+
+  it('enforces zero personality contradictions across all 160+ bundled shelter cats', () => {
+    const allCats = getBundledCatsForShelter(ALL_SHELTERS_ID);
+    expect(allCats.length).toBeGreaterThanOrEqual(150);
+
+    for (const cat of allCats) {
+      const s = new Set(cat.personalities);
+      expect(cat.personalities.length, `${cat.name} trait count`).toBeGreaterThanOrEqual(3);
+      expect(cat.personalities.length, `${cat.name} trait count`).toBeLessThanOrEqual(8);
+
+      // Every trait ID must be a valid catalog trait
+      for (const tid of cat.personalities) {
+        expect(PERSONALITY_MAP[tid], `Unknown trait ${tid} on ${cat.name}`).toBeDefined();
+      }
+
+      // Zero contradictory pairs
+      expect(s.has('hold_tolerant') && s.has('pickup_hater'), `${cat.name}: hold+pickup_hater`).toBe(false);
+      expect(
+        s.has('ultra_lazy') && (s.has('zoomie_sprinter') || s.has('toy_fanatic')),
+        `${cat.name}: lazy+hyper`
+      ).toBe(false);
+      expect(
+        s.has('gentle_softie') && s.has('defensive_spicy'),
+        `${cat.name}: gentle+spicy`
+      ).toBe(false);
+      expect(
+        (s.has('shy_gentle') || s.has('slow_to_warm') || s.has('skittish_hider')) &&
+          (s.has('instant_trust') || s.has('puppy_extrovert')),
+        `${cat.name}: shy+extrovert`
+      ).toBe(false);
+      expect(
+        s.has('affection_sponge') && s.has('independent_aloof'),
+        `${cat.name}: affection+aloof`
+      ).toBe(false);
+      expect(
+        (s.has('bonded_dependent') || s.has('partner_mirror') || s.has('social_anchor')) &&
+          !cat.bonded_partner_id,
+        `${cat.name}: bonded trait without partner`
+      ).toBe(false);
+    }
+
+    // Verify shelter kennel age parsing ignores "children over the age of 10 years old"
+    expect(
+      parseAgeMonths(
+        'Meet Rupaul! Rupaul may do best in a home with children over the age of 10 years old. Age: 2yrs 0mths 2wks',
+        'Adult'
+      )
+    ).toBe(24);
+    expect(
+      parseAgeMonths(
+        'Pepper Jack may do best in a home with children over the age of 10 years old.',
+        'Kitten'
+      )
+    ).toBe(5);
+  });
+
+  it('respects negations (including smart apostrophes) and detects specialty traits like floppy_ragdoll, paw_sensitive & picky_gourmet', () => {
+    const negated = inferAdaptiveProfile(
+      'Dari',
+      'She is not a lap cat, doesn\u2019t chatter much, doesn\u2019t flee from fear, and prefers petting over being held. She loves soft purrs and back rubs.',
+      120,
+      null
+    );
+    expect(negated.personalities).toContain('pickup_hater');
+    expect(negated.personalities).toContain('bold_adventurer');
+    expect(negated.personalities).toContain('calming_purrer');
+    expect(negated.personalities).not.toContain('lap_seeker');
+    expect(negated.personalities).not.toContain('chatter_chirper');
+    expect(negated.personalities).not.toContain('vocal_extrovert');
+    expect(negated.personalities).not.toContain('hold_tolerant');
+
+    const specialty = inferAdaptiveProfile(
+      'Mochi',
+      'Mochi is a floppy Ragdoll who goes limp in your arms, is a picky eater who prefers gourmet wet food, and doesn\u2019t like her paws touched.',
+      36,
+      null,
+      'Ragdoll'
+    );
+    expect(specialty.personalities).toContain('floppy_ragdoll');
+    expect(specialty.personalities).toContain('picky_gourmet');
+    expect(specialty.personalities).toContain('paw_sensitive');
+  });
+
+  it('cross-links shelter-annotated bonded pairs accurately without matching unrelated cats', () => {
+    const wa41 = getBundledCatsForShelter('wa41');
+    const byName = new Map(wa41.map((c) => [c.name, c]));
+    const dayle = byName.get('Dayle - Bonded W/ Maggie')!;
+    const maggie = byName.get('Maggie - Bonded W/ Dayle')!;
+    const peppers = byName.get('Peppers')!;
+    const pepperJack = byName.get('Pepper Jack - Bonded W/ Muenster')!;
+    const muenster = byName.get('Muenster - Bonded W/ Pepper Jack')!;
+
+    expect(dayle.bonded_partner_id).toBe(maggie.id);
+    expect(maggie.bonded_partner_id).toBe(dayle.id);
+    expect(pepperJack.bonded_partner_id).toBe(muenster.id);
+    expect(muenster.bonded_partner_id).toBe(pepperJack.id);
+    expect(peppers.bonded_partner_id).toBeNull();
   });
 });

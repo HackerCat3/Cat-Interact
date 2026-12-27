@@ -38,6 +38,7 @@ import { DigitalShelterGrid } from './components/shelter/DigitalShelterGrid';
 import { CatProfilePage } from './components/shelter/CatProfilePage';
 import { InteractiveRoomPage } from './components/room/InteractiveRoomPage';
 import { RescueIntakeForm } from './components/admin/RescueIntakeForm';
+import { PixelAuditBench } from './components/admin/PixelAuditBench';
 
 const AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000; // Auto-sync every 5 minutes
 const LOCATION_CLEARED_SESSION_KEY = 'cat_interact_location_cleared';
@@ -634,6 +635,7 @@ function AppShell() {
                 />
               }
             />
+            <Route path="/audit" element={<PixelAuditBench cats={cats} />} />
             <Route
               path="*"
               element={

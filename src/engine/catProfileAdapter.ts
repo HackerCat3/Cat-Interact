@@ -90,36 +90,52 @@ const WORD_NUMS: Record<string, number> = {
 export function parseAgeMonths(bio: string, ageLabel?: string | null): number {
   const lower = bio.toLowerCase();
 
+  // Explicit shelter kennel metadata: "Age: 2yrs 0mths 2wks" or "Age: 10yrs 8mths"
+  const kennelAge = lower.match(/\bage\s*:\s*(\d{1,2})\s*yrs?(?:\s+(\d{1,2})\s*mths?)?/);
+  if (kennelAge) {
+    const yrs = parseInt(kennelAge[1], 10);
+    const mths = kennelAge[2] ? parseInt(kennelAge[2], 10) : 0;
+    const total = yrs * 12 + mths;
+    if (total >= 1 && total <= 300) return total;
+  }
+
+  // Strip "children/kids over/under the age of X years old" phrases so human child ages
+  // are never mistaken for the cat's age!
+  const catAgeText = lower.replace(
+    /\b(?:children|kids)\s+(?:over|under|older\s+than|younger\s+than|at\s+least|aged?|of)\s+[^.!?\n]{0,35}/g,
+    ' '
+  );
+
   // Months (numeric or word) — require "old" or an explicit age-phrasing prefix so duration phrases
   // like "spent 3 months in foster care" are never mistaken for the cat's age.
-  const monthNum = lower.match(
+  const monthNum = catAgeText.match(
     /\b(\d{1,2})\s*-?\s*months?\s*-?\s*old\b|\b(?:is|are|about|approx\.?|approximately|around|aged)\s+(\d{1,2})\s*-?\s*months?\b/
   );
   if (monthNum) {
     const n = parseInt(monthNum[1] ?? monthNum[2], 10);
     if (n >= 1 && n <= 24) return n;
   }
-  const monthWord = lower.match(
+  const monthWord = catAgeText.match(
     /\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*-?\s*months?\s*-?\s*old\b/
   );
   if (monthWord && WORD_NUMS[monthWord[1]]) return WORD_NUMS[monthWord[1]];
 
   // Weeks
-  const weekNum = lower.match(/\b(\d{1,2})\s*-?\s*weeks?\s*-?\s*old\b/);
+  const weekNum = catAgeText.match(/\b(\d{1,2})\s*-?\s*weeks?\s*-?\s*old\b/);
   if (weekNum) {
     return Math.max(1, Math.round(parseInt(weekNum[1], 10) / 4));
   }
 
   // Years (numeric or word) — require "old" or an explicit age-phrasing prefix so duration phrases
   // like "lived with dogs for 2 years" are never mistaken for the cat's age.
-  const yrNum = lower.match(
+  const yrNum = catAgeText.match(
     /\b(\d{1,2}(?:\.\d)?)\s*-?\s*years?\s*-?\s*old\b|\b(?:is|are|about|approx\.?|approximately|around|aged)\s+(\d{1,2}(?:\.\d)?)\s*-?\s*years?\b/
   );
   if (yrNum) {
     const y = parseFloat(yrNum[1] ?? yrNum[2]);
     if (y >= 0.5 && y <= 25) return Math.round(y * 12);
   }
-  const yrWord = lower.match(
+  const yrWord = catAgeText.match(
     /\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen)\s*-?\s*years?\s*-?\s*old\b/
   );
   if (yrWord && WORD_NUMS[yrWord[1]]) return WORD_NUMS[yrWord[1]] * 12;
@@ -324,14 +340,195 @@ function inferVisualFromText(
 }
 
 /**
+ * Extracts a cat's clean base name by stripping shelter annotations like
+ * "(and Luna)", "- Bonded W/ Maggie", "bonded to Jessa -LC", "- (bk)", "-md", "-CH", "U1728", etc.
+ */
+export function extractCleanCatName(rawName: string): string {
+  let name = rawName.trim();
+  // Remove leading "Working Cat - " or "Working Cat "
+  name = name.replace(/^working\s+cat\s*[-–:]?\s*/i, '');
+  // Remove parenthetical partner / shelter codes e.g. "(and Luna)", "(bk)", "(md)", "(ch)"
+  name = name.replace(/\s*\([^)]*\)\s*/g, ' ');
+  // Remove "- Bonded W/ ...", "- Bonded to ...", "bonded to ...", "- In Foster"
+  name = name.replace(/\s*[-–]?\s*\bbonded\s+(?:w\/|(?:with|to)\b).*$/i, '');
+  name = name.replace(/\s*[-–]\s*in\s+foster\b.*$/i, '');
+  // Remove trailing shelter initials/codes like "-LC", "-md", "-CH", "- TSW", "-ks", "- ssb", "U1728"
+  name = name.replace(/\s*[-–]\s*(?:[a-z]{1,4})\s*$/i, '');
+  name = name.replace(/\s+(?:TSW|LC|CH|SSB|MD|BK|KS|U\d{3,6})\s*$/i, '');
+  // Strip nickname quotes e.g. Tammy "Tam Tam" -> Tammy
+  name = name.replace(/\s*"[^"]*"\s*/g, ' ');
+  // Strip any leftover trailing punctuation/dashes e.g. "Tucker -" -> "Tucker"
+  name = name.replace(/[\s\-–:]+$/g, '');
+  return name.replace(/\s+/g, ' ').trim() || rawName.trim();
+}
+
+/**
+ * Strips shelter-wide adoption boilerplate, policies, fees, contact lines, and kennel metadata
+ * so personality NLP only reads text that actually describes THIS cat.
+ */
+export function stripBioBoilerplateForNlp(bio: string): string {
+  let text = bio
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\r\n/g, '\n');
+
+  // Remove SAFe kitten pair policy & generic thank-you block
+  text = text.replace(
+    /kittens under 6 months old are adopted in pairs\.[\s\S]*?well-adjusted adult cat\./gi,
+    ''
+  );
+  text = text.replace(
+    /thank you for choosing adoption[\s\S]*?(?:https?:\/\/\S+|$)/gi,
+    ''
+  );
+  text = text.replace(/learn more about adopting[\s\S]*?(?:\n|$)/gi, '');
+
+  // Remove Kitsap generic kitten template ("Meet our kittens! Typical Kitten Needs Include: ...")
+  text = text.replace(
+    /meet our kittens![\s\S]*?(?:paw-fect match for you!|bonded pair)/gi,
+    (m) => (m.toLowerCase().endsWith('bonded pair') ? 'bonded pair' : '')
+  );
+
+  // Remove foster-location header disclaimer (foster_home need is checked on raw bio first)
+  text = text.replace(
+    /\*{0,3}\s*please note that [^\n]*not at the shelter[^\n]*/gi,
+    ''
+  );
+  text = text.replace(
+    /[^\n]*is in a foster home and is not available to visit[^\n]*/gi,
+    ''
+  );
+
+  // Remove trailing kennel metadata ("Primary Color: ... Weight: ... Age: ... Animal has been ...")
+  text = text.replace(/primary\s+color\s*:[\s\S]*$/i, '');
+
+  // Remove adoption fee, application, contact, and medical-only sentences
+  const lines = text.split('\n');
+  const filteredLines = lines.filter((line) => {
+    const l = line.trim();
+    if (!l) return false;
+    if (/^(?:if\s+interested|submit\s+applications|to\s+reserve\s+an\s+appointment|please\s+complete\s+an\s+application|if\s+you\s+(?:are\s+interested|would\s+like\s+to\s+meet|want\s+to\s+meet))/i.test(l)) {
+      return false;
+    }
+    if (/^(?:the\s+adoption\s+fee|my\s+adoption\s+fee|spay\/neuter\s+is\s+included|stop\s+by\s+and\s+say\s+hello)/i.test(l)) {
+      return false;
+    }
+    if (/^(?:[a-z &]+)\s+(?:has|have)\s+been\s+(?:spayed|neutered|vaccinated|dewormed|microchipped)/i.test(l)) {
+      return false;
+    }
+    return true;
+  });
+
+  return filteredLines.join('\n').replace(/\s+/g, ' ').trim();
+}
+
+function splitClauses(text: string): string[] {
+  return text
+    .split(/(?<=[.!?])\s+|\s*[\n•*]+\s*|\s+-\s*|\s*-\s+(?=[a-z])/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+const NEGATION_PREFIX_RE =
+  /(?:\b(?:not|never|no\s+longer|doesn't|does\s+not|don't|do\s+not|isn't|is\s+not|aren't|are\s+not|wasn't|won't|wouldn't|rarely|hardly|seldom|without|no)\s+(?:a\s+|an\s+|very\s+|really\s+|too\s+|much\s+|at\s+all\s+|a\s+fan\s+of\s+)?(?:\w+\s+){0,2})$/i;
+
+/**
+ * Counts how many clauses match `pattern` positively (without a negation immediately
+ * preceding the match, and without matching an optional `excludeClauseRe`).
+ */
+function countPositiveMatches(
+  clauses: string[],
+  pattern: RegExp,
+  excludeClauseRe?: RegExp
+): number {
+  let hits = 0;
+  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+  const globalRe = new RegExp(pattern.source, flags);
+
+  for (const clause of clauses) {
+    if (excludeClauseRe && excludeClauseRe.test(clause)) continue;
+    globalRe.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = globalRe.exec(clause)) !== null) {
+      const before = clause.slice(Math.max(0, m.index - 42), m.index);
+      if (!NEGATION_PREFIX_RE.test(before)) {
+        hits++;
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
+/**
+ * Checks whether a single-cat listing's bio actually has dedicated paragraphs for
+ * multiple cats (e.g. "Ginger & Paisley" listed under "Paisley", or "Luna and Winter"
+ * listed under "Winter (and Luna)"), and if so returns only THIS cat's own context.
+ */
+function sliceOwnBioIfMultiCat(rawName: string, fullBio: string): string {
+  const myClean = extractCleanCatName(rawName);
+  if (!myClean || myClean.length < 2) return fullBio;
+
+  // Check if name itself hints at a partner: "Winter (and Luna)", "Dayle - Bonded W/ Maggie", "Hannah bonded to Jessa"
+  const namePartnerMatch = rawName.match(
+    /(?:\(\s*and\s+([A-Za-z][A-Za-z '-]{1,22})\s*\)|\bbonded\s+(?:w\/|with|to)\s+([A-Za-z][A-Za-z '-]{1,22}))/i
+  );
+  let otherName = (namePartnerMatch?.[1] || namePartnerMatch?.[2] || '')
+    .replace(/\s+(?:TSW|LC|CH|SSB|MD|BK|KS)$/i, '')
+    .trim();
+
+  // Or check if the bio opens with "OtherName & MyName" / "MyName & OtherName" / "OtherName and MyName"
+  if (!otherName) {
+    const esc = myClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const head = fullBio.slice(0, 260);
+    const pairBefore = head.match(
+      new RegExp(`\\b([A-Z][a-z]{2,16})\\s*(?:&|and)\\s*${esc}\\b`)
+    );
+    const pairAfter = head.match(
+      new RegExp(`\\b${esc}\\s*(?:&|and)\\s*([A-Z][a-z]{2,16})\\b`)
+    );
+    const candidate = pairBefore?.[1] || pairAfter?.[1];
+    if (
+      candidate &&
+      !/^(?:Meet|The|Our|Her|His|She|He|They|Two|Both|Sweet|Little|Bonded)$/i.test(candidate)
+    ) {
+      otherName = candidate;
+    }
+  }
+
+  if (!otherName || otherName.toLowerCase() === myClean.toLowerCase()) {
+    return fullBio;
+  }
+
+  const escOther = otherName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escMe = myClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Only slice when the bio has a dedicated paragraph/section for the OTHER cat
+  // (so a solo bio that merely mentions a BFF like "I like to outshine my BFF: Ivy" is kept whole!).
+  const paras = fullBio.split(/\n+/).map((p) => p.trim()).filter(Boolean);
+  const startsWithOther = new RegExp(`^["']?${escOther}\\b(?!\\s*(?:&|and)\\s*${escMe}\\b)`, 'i');
+  if (
+    new RegExp(`\\b${escMe}\\b`, 'i').test(fullBio) &&
+    paras.some((p) => startsWithOther.test(p))
+  ) {
+    return extractIndividualBioContext(fullBio, myClean, otherName);
+  }
+  return fullBio;
+}
+
+/**
  * Automatically derives all 5 Core Keys, 52-Trait Personality Stack, Special Needs,
- * Favorites, Petting Zones, and Care Notes strictly from the cat's real bio & age.
+ * Favorites, Petting Zones, and Care Notes strictly from the cat's real bio, age, and breed.
+ * Uses negation-aware clause matching, evidence-weighted scoring, and contradiction resolution
+ * so every cat's top traits are 100% faithful to their real shelter profile.
  */
 export function inferAdaptiveProfile(
-  _name: string,
+  name: string,
   bio: string,
   ageMonths: number,
-  bondedRole: string | null
+  bondedRole: string | null,
+  breedHint = ''
 ): Pick<
   CatProfile,
   | 'key_intelligence'
@@ -349,8 +546,24 @@ export function inferAdaptiveProfile(
   | 'disliked_pet_zones'
   | 'trust_thresholds'
 > {
-  const t = bio.toLowerCase();
-  const traits = new Set<string>();
+  const rawLower = bio.toLowerCase();
+  const nlpBio = stripBioBoilerplateForNlp(bio);
+  const t = nlpBio.toLowerCase();
+  const clauses = splitClauses(t);
+  const breedLower = breedHint.toLowerCase();
+  const nameLower = name.toLowerCase();
+
+  const scores = new Map<string, number>();
+  const addScore = (traitId: string, pts: number) => {
+    const cur = scores.get(traitId) ?? 0;
+    if (cur <= -50) return; // Already explicitly vetoed
+    scores.set(traitId, cur + pts);
+  };
+  const veto = (traitId: string) => {
+    scores.set(traitId, -100);
+  };
+  const match = (re: RegExp, excludeRe?: RegExp) => countPositiveMatches(clauses, re, excludeRe);
+
   const needs = new Set<CatSpecialNeed>();
   const careNotes: string[] = [];
 
@@ -362,20 +575,20 @@ export function inferAdaptiveProfile(
   let neediness = 5;
   let giSensitive = false;
 
-  // --- Detect Specific Real-World Needs & Quirks ---
+  // --- 1. Detect Specific Real-World Needs & Quirks ---
   if (ageMonths <= 9) {
     needs.add('kitten_antics');
     careNotes.push('Growing kitten: bursts of playful energy followed by deep naps.');
   }
   if (ageMonths >= 96) {
     needs.add('senior_gentle');
-    traits.add('nap_champion');
+    addScore('nap_champion', 5);
     careNotes.push('Senior sweetheart: prefers soft beds and calm, gentle handling.');
   }
 
   if (/cerebellar\s+hypoplasia|\bch\b|wobble|wobbly|balance\s+and\s+coordination/.test(t)) {
     needs.add('wobbly_ch');
-    traits.add('bold_adventurer');
+    addScore('bold_adventurer', 6);
     careNotes.push('Cerebellar Hypoplasia (CH): adorable wobbly walk & playful tumbles on soft rugs.');
   }
   if (/drool|liquid appreciation/.test(t)) {
@@ -387,24 +600,24 @@ export function inferAdaptiveProfile(
     health = Math.min(health, 8);
     careNotes.push('Anxiety care: watch tail/ear signals closely and respect personal space.');
   }
-  if (/social\s+eater|company\s+at\s+mealtime/.test(t)) {
+  if (/social\s+eater|company\s+at\s+meal(?:time|s)|dinners\s+in\s+the\s+form\s+of\s+dates/.test(t)) {
     needs.add('social_eater');
-    traits.add('food_motivated');
+    addScore('food_motivated', 6);
     careNotes.push('Social eater: enjoys having you sit calmly nearby while eating.');
   }
-  if (/catio|fresh\s+air|watching\s+the\s+world/.test(t)) {
+  if (/catio|fresh\s+air|watching\s+the\s+world|sunny\s+window|window\s+screen|windowsill|cat\s+tv/.test(t)) {
     needs.add('catio_window_lover');
     careNotes.push('Window & catio lover: enjoys gazing out the sunny window.');
   }
   if (/hoarding|awful\s+situation|skin\s+and\s+bones|displaced|displacement/.test(t)) {
     needs.add('hoarding_survivor');
-    traits.add('food_motivated');
+    addScore('food_motivated', 5);
     careNotes.push('Appreciates clean bowls, soft beds, and patient reassurance.');
   }
-  if (/sensitive\s+stomach|prescription\s+diet|renal|gi\s+sensitive|diarrhea|digestive/.test(t)) {
+  if (/sensitive\s+stomach|prescription\s+diet|gastrointestinal|renal|gi\s+sensitive|diarrhea|digestive/.test(t)) {
     needs.add('gi_sensitive');
     giSensitive = true;
-    traits.add('nervous_tummy');
+    addScore('nervous_tummy', 10);
     careNotes.push('Gentle tummy: thrives on calm routines, wet food, or gentle kibble.');
   }
   if (/\bdeaf\b|hard\s+of\s+hearing/.test(t)) {
@@ -418,107 +631,526 @@ export function inferAdaptiveProfile(
   if (/no-feline-roommates|one\s+and\s+only|only\s+cat/.test(t)) {
     needs.add('solo_only');
   }
-  if (/loves\s+(?:the\s+company\s+of\s+)?other\s+cats|adopted\s+with\s+one\s+of\s+them|feline\s+friend|littermate/.test(t)) {
+  if (
+    /loves\s+(?:the\s+company\s+of\s+)?other\s+cats|adopted\s+with\s+one\s+of\s+them|feline\s+friend|littermate|cat\s+friend|another\s+(?:young,?\s+friendly\s+)?cat/.test(t)
+  ) {
     needs.add('needs_cat_friend');
   }
-  if (/foster\s+home|not\s+at\s+the\s+shelter/.test(t)) {
+  if (
+    /\b(?:not\s+at\s+the\s+shelter|currently\s+(?:in|living\s+in)\s+a?\s*foster\s+home|is\s+in\s+a\s+foster\s+home|residing\s+in\s+a\s+foster\s+home|went\s+to\s+foster)\b/.test(
+      rawLower
+    ) ||
+    /\bin\s+foster\b/.test(nameLower)
+  ) {
     needs.add('foster_home');
   }
   if (/kinked\s+tail/.test(t)) {
     needs.add('kinked_tail');
   }
 
-  // --- Personality & Keys NLP Mapping ---
-  if (/overstimulated|love\s+nips?|may\s+bite|rough\s+play|unsolicited\s+swats/.test(t)) {
-    traits.add('play_bitey_rascal');
-    traits.add('tail_flick_warner');
-    if (/may\s+bite|cat-savvy|personal\s+space/.test(t)) {
-      traits.add('abrupt_boundary');
-      traits.add('defensive_spicy');
-    }
+  // --- 2. Explicit Negation Vetoes ---
+  if (/\b(?:not\s+a\s+lap\s+cat|doesn't\s+like\s+laps|no\s+laps)\b/.test(t)) {
+    veto('lap_seeker');
   }
-  if (/zoomies|antics|bouncy|wild|energetic/.test(t)) {
-    traits.add('zoomie_sprinter');
-    energy = Math.min(10, energy + 2);
+  if (/\b(?:doesn't|does\s+not|don't|never|not\s+a\s+fan\s+of)\s+(?:like\s+)?(?:to\s+be\s+|being\s+)?(?:held|picked\s+up|grabbed|carried)\b|\bhates\s+being\s+(?:held|picked\s+up)\b|\bprefers\s+petting\s+over\s+being\s+held\b/.test(t)) {
+    addScore('pickup_hater', 12);
+    veto('hold_tolerant');
+    veto('floppy_ragdoll');
   }
-  if (/toy\s+fanatic|wand\s+toys|crinkle\s+balls|fuzzy\s+mice|happily\s+play|play\s+session/.test(t)) {
-    traits.add('toy_fanatic');
-    energy = Math.min(10, energy + 1);
+  if (/\b(?:doesn't|does\s+not|rarely|not\s+very|never)\s+(?:chatter|meow|talk|vocal)/i.test(t)) {
+    veto('vocal_extrovert');
+    veto('chatter_chirper');
   }
-  if (/motorboat\s+purr|loud(?:est)?\s+purr|rumbly\s+purr|purr\s+motor/.test(t)) {
-    traits.add('calming_purrer');
-    vocal = Math.min(10, vocal + 1);
+
+  // --- 3. Social & Trust (10 traits) ---
+  const isWorkingCat =
+    /\bworking\s+cat\b|\bsemi-social\b|\bbarn\s+cat\b|\bnot\s+suited\s+to\s+life\s+as\s+a\s+house\s+pet\b|\bexisting\s+colony\b/.test(t) ||
+    /\bworking\s+cat\b/.test(nameLower);
+  if (isWorkingCat) {
+    addScore('independent_aloof', 12);
+    addScore('suspicious_skeptic', 10);
+    addScore('pickup_hater', 9);
+    addScore('skittish_hider', 7);
+    veto('affection_sponge');
+    veto('lap_seeker');
+    veto('instant_trust');
+    veto('puppy_extrovert');
+    veto('hold_tolerant');
+    neediness = 2;
   }
-  if (/trill|conversation|let\s+you\s+know|vocal|chatty|talks/.test(t)) {
-    traits.add('trill_leader');
-    vocal = Math.min(10, vocal + 2);
-  }
-  if (/headbutt/.test(t)) {
-    traits.add('headbutt_greeter');
-  }
-  if (/loves\s+being\s+held|cuddling\s+in\s+your\s+lap\s+or\s+arms|world-class\s+cuddler/.test(t)) {
-    traits.add('hold_tolerant');
-    traits.add('lap_seeker');
-    neediness = Math.min(10, neediness + 2);
-  }
-  if (/doesn't\s+like\s+to\s+be\s+held|hates\s+being\s+held|not\s+a\s+fan\s+of\s+being\s+picked\s+up/.test(t)) {
-    traits.add('pickup_hater');
-  }
-  if (/lap|snuggle|velcro|soak\s+up\s+all\s+the\s+love|loves\s+attention|affectionate|scritches/.test(t)) {
-    traits.add('affection_sponge');
-    traits.add('lap_seeker');
-    neediness = Math.min(10, neediness + 2);
-  }
-  if (/shy|reserved|tentative|uncertain|slow\s+to\s+come\s+around|wary|patience|needs\s+a\s+few\s+weeks/.test(t)) {
-    traits.add('shy_gentle');
-    traits.add('slow_to_warm');
-    traits.add('slow_blinker');
+
+  // Shy & Gentle / Slow to Warm
+  const shyHits = match(/\b(?:shy|timid|bashful|reserved|tentative|uncertain|introvert(?:ed)?)\b/);
+  const slowWarmHits = match(
+    /\b(?:slow\s+to\s+(?:warm|come\s+around)|warm(?:s)?\s+up\s+(?:at\s+(?:his|her|their)\s+own\s+pace|with\s+(?:time|patience|gentle)|once\s+they\s+get\s+to\s+know)|once\s+(?:she|he|they)\s+(?:comes?\s+around|feels?\s+safe|trusts?\s+you|starts?\s+to\s+open\s+up)|takes?\s+(?:a\s+minute|some\s+time|time|longer)\s+to\s+(?:feel\s+safe|warm\s+up|trust|become)|needs?\s+(?:a\s+few\s+weeks|patience|time\s+and\s+space)|still\s+learning\s+to\s+trust|at\s+(?:his|her|their)\s+own\s+pace|shy\s+at\s+first|reserved\s+at\s+first|tentative\s+at\s+first)\b/
+  );
+  if (shyHits > 0) {
+    addScore('shy_gentle', 8 + Math.min(3, shyHits));
     neediness = Math.max(3, neediness - 1);
   }
-  if (/mellow|quiet\s+kind\s+of\s+guy|calm|doesn't\s+ask\s+for\s+much/.test(t)) {
-    traits.add('calm_observer');
-    traits.add('quiet_shadow');
+  if (slowWarmHits > 0) {
+    addScore('slow_to_warm', 8 + Math.min(3, slowWarmHits));
+    neediness = Math.max(3, neediness - 1);
+  }
+
+  // Skittish Hider
+  const skittishHits = match(
+    /\b(?:skittish|very\s+nervous|nervous|frightened|cowardly|retreats\s+when|hides?\s+at\s+first|darts|zip\s+around\s+the\s+room\s+if\s+you\s+move\s+too\s+quickly|easily\s+startled)\b/,
+    /doesn't\s+flee\s+from\s+fear/i
+  );
+  if (skittishHits > 0) {
+    addScore('skittish_hider', 9 + Math.min(2, skittishHits));
+    addScore('slow_to_warm', 4);
+  }
+
+  // Under-Bed Lurker (hiding spots)
+  const hideyHits = match(/\b(?:hidey\s+(?:spots?|places?|beds?)|hiding\s+spots?|cozy\s+hideouts?|retreat\s+to|under\s+the\s+bed|may\s+hide\s+at\s+first)\b/);
+  if (hideyHits > 0) {
+    addScore('under_bed_lurker', 9);
+  }
+
+  // Past-Trauma Guarded
+  const traumaHits = match(
+    /\b(?:dangerous\s+and\s+lonely|terrible\s+wounds|healing\s+to\s+do|past\s+trauma|lash\s+out\s+at\s+people|abuse[d]?|neglect(?:ed)?)\b/
+  );
+  if (traumaHits > 0) {
+    addScore('trauma_guarded', 9);
+    addScore('slow_to_warm', 4);
+  }
+
+  // Suspicious Skeptic
+  const skepticHits = match(/\b(?:wary\s+of\s+(?:people|humans|hands)|suspicious|skeptic(?:al)?|cautious\s+curiosity|cautious,\s+curious|keep\s+a\s+foot\s+or\s+two\s+of\s+space)\b/, /hasn't\s+let\s+his\s+past/i);
+  if (skepticHits > 0) {
+    addScore('suspicious_skeptic', 8);
+  }
+
+  // Instant Trust & Puppy-Like Extrovert
+  const instantTrustHits = match(
+    /\b(?:settle\s+in\s+quickly|warms?\s+up\s+quickly|outgoing\s+friendly|immediately\s+friendly|meets?\s+no\s+strangers|loves?\s+everyone|adores?\s+people|sweetest\s+most\s+friendly|get\s+on\s+your\s+lap\s+immediately|packed\s+with\s+friendliness|loves\s+people\s+as\s+much\s+as)\b/
+  );
+  if (instantTrustHits > 0) {
+    addScore('instant_trust', 9);
+  }
+
+  const puppyHits = match(
+    /\b(?:puppy-?like|like\s+a\s+dog|bit\s+of\s+a\s+dog|follow(?:s)?\s+you\s+(?:everywhere|anywhere)|greets?\s+(?:you|everyone)\s+at\s+the\s+door|all\s+up\s+in\s+your\s+business|by\s+your\s+side\s+no\s+matter|wants\s+to\s+do\s+absolutely\s+everything\s+with\s+you|wants\s+to\s+be\s+part\s+of\s+what\s+you're\s+doing|best\s+sidekick)\b/
+  );
+  if (puppyHits > 0) {
+    addScore('puppy_extrovert', 9);
+    neediness = Math.min(10, neediness + 2);
+  }
+
+  // Quiet Shadow
+  const quietShadowHits = match(
+    /\b(?:quiet\s+kind\s+of\s+guy|quiet\s+shadow|practically\s+the\s+shadow|doesn't\s+ask\s+for\s+much|doesn't\s+need\s+a\s+lot\s+of\s+fanfare|introvert(?:ed)?\s+personality|sharing\s+his\s+space)\b/
+  );
+  if (quietShadowHits > 0) {
+    addScore('quiet_shadow', 8);
+  }
+
+  // Bold Adventurer
+  const boldHits = match(
+    /\b(?:bold|fearless|brave(?:r)?|unfazed|doesn't\s+flee\s+from\s+fear|not\s+bothered\s+by|first\s+to\s+climb|leader\s+from\s+an\s+early\s+age|confident|spunky|takes\s+.*\s+under\s+her\s+wing|adventurous|no\s+respect\s+for\s+gravity)\b/
+  );
+  if (boldHits > 0) {
+    addScore('bold_adventurer', 8 + Math.min(2, boldHits));
+  }
+
+  // Independent & Aloof
+  const indepHits = match(
+    /\b(?:independent|independence|prefers\s+(?:their|his|her)\s+own\s+space|on\s+(?:his|her|their)\s+own\s+terms|aloof|prefers\s+other\s+cats\s+so\s+it\s+takes\s+me\s+longer)\b/
+  );
+  if (indepHits > 0) {
+    addScore('independent_aloof', 8);
+    neediness = Math.max(2, neediness - 2);
+  }
+
+  // --- 4. Energy & Play (9 traits) ---
+  const lazyHits = match(/\b(?:ultra-?lazy|couch\s+potato|slow\s+easy\s+going|lounging\s+locations|loves?\s+lounging|lazy\s+day)\b/);
+  if (lazyHits > 0) {
+    addScore('ultra_lazy', 8);
+    energy = Math.max(2, energy - 2);
+  }
+
+  const zoomieHits = match(
+    /\b(?:zoomies|zooming\s+around|zoom\s+around|skittering|antics|shenanigans|bouncy|rambunctious|energetic|spunky|bundle\s+of\s+energy|playful\s+energy)\b/
+  );
+  if (zoomieHits > 0) {
+    addScore('zoomie_sprinter', 8 + Math.min(2, zoomieHits));
+    energy = Math.min(10, energy + 2);
+  }
+
+  const toyHits = match(
+    /\b(?:toy\s+fanatic|wand\s+toy(?:s)?|feather\s+wand|string\s+toys?|spring\s+toys?|crinkle\s+balls?|ping-?pong\s+balls?|ball\s+towers?|fuzzy\s+mice|rattling\s+mice|ribbon\s+toy|play\s+with\s+(?:any\s+toy|anything|toys|her\s+toys)|happily\s+play|play\s+session|loves?\s+to\s+play|plenty\s+of\s+toys|chasing\s+toys|plays\s+so\s+much)\b/
+  );
+  if (toyHits > 0) {
+    addScore('toy_fanatic', 8 + Math.min(3, toyHits));
+    energy = Math.min(10, energy + 1);
+  }
+
+  const smartToyHits = match(/\b(?:puzzle\s+toys?|enrichment|interactive\s+toys?|cat\s+tv|obstacle\s+course|smart\s+toy)\b/);
+  if (smartToyHits > 0) {
+    addScore('smart_toy_lover', 8);
+    intelligence = Math.min(10, intelligence + 1);
+  }
+
+  const napHits = match(/\b(?:napping\s+in\s+the\s+sun|comfy\s+bed\s+to\s+nap|loves?\s+her\s+cat\s+bed|taking\s+a\s+quick\s+nap|nap\s+champion|catnaps?|sleep\s+on\s+a\s+lap|loves?\s+to\s+sleep)\b/);
+  if (napHits > 0) {
+    addScore('nap_champion', 7);
+  }
+
+  const pounceHits = match(/\b(?:pounce|stalks?|ambush|acrobatics\s+in\s+pursuit|leaping\s+over|hunter|chasing\s+springs)\b/);
+  if (pounceHits > 0) {
+    addScore('ambush_pouncer', 8);
+    energy = Math.min(10, energy + 1);
+  }
+
+  const treatHits = match(/\b(?:loves?\s+treats|yummy\s+treats|treat\s+drawer|tube\s+treat|churu|soft\s+spot\s+for\s+treats|taking\s+treats|snacks\s+are\s+on\s+offer)\b/);
+  if (treatHits > 0) {
+    addScore('treat_acrobat', 7);
+    addScore('food_motivated', 7);
+  }
+
+  const calmHits = match(
+    /\b(?:mellow|chill\s+guy|calm(?:ness)?|easy\s+going|prefers?\s+to\s+watch|low-?key|gentle\s+and\s+calm|peaceful|relaxed)\b/,
+    /quiet,?\s+calm\s+household|calm\s+home|calm\s+environment/i
+  );
+  if (calmHits > 0) {
+    addScore('calm_observer', 8);
     energy = Math.max(3, energy - 2);
   }
-  if (/bossy|sassy|diva|judgemental|judgmental|attitude|star\s+power/.test(t)) {
-    traits.add('sassy_fickle');
-    intelligence = Math.min(10, intelligence + 2);
-  }
-  if (/curious|explores|deep\s+thought|smart|clever|desk\s+supervision/.test(t)) {
-    traits.add('curious_explorer');
-    intelligence = Math.min(10, intelligence + 2);
-  }
-  if (/emotional\s+support|braver|under\s+her\s+wing|takes\s+.*\s+under/.test(t) || bondedRole === 'calm_anchor') {
-    traits.add('social_anchor');
-    traits.add('bold_adventurer');
-  }
-  if (/looks\s+to\s+her\s+sister|for\s+guidance|bonded/.test(t) || bondedRole === 'shy_follower') {
-    traits.add('bonded_dependent');
-    traits.add('partner_mirror');
-  }
-  if (/neck\s+scratches|chin\s+scratches|scritches/.test(t)) {
-    traits.add('chin_scratch_addict');
-  }
-  if (/foodie|wet\s+food|appreciative\s+of\s+food|nutritious\s+food/.test(t)) {
-    traits.add('food_motivated');
-  }
-  if (/soft\s+bedding|soft\s+beds|soft\s+places\s+to\s+sleep/.test(t)) {
-    traits.add('kneading_baker');
-  }
-  if (/settle\s+in\s+quickly|adores\s+people|sweetheart/.test(t) && !traits.has('slow_to_warm')) {
-    traits.add('instant_trust');
+
+  // Play-Bitey Rascal (distinguish human play-biting from rough play with other pets!)
+  const humanPlayBiteHits = match(
+    /\b(?:love\s+nips?|may\s+bite|overstimulated\s+during\s+play|play-?bite|nippy|amateur\s+menace|chew\s+on\s+your\s+hair)\b/
+  );
+  if (humanPlayBiteHits > 0) {
+    addScore('play_bitey_rascal', 9);
   }
 
-  if (traits.size < 3) {
-    traits.add('curious_explorer');
-    traits.add('gentle_softie');
-    traits.add('deep_stroke_lover');
+  // --- 5. Touch & Boundaries (11 traits) ---
+  const affectionHits = match(
+    /\b(?:affectionate|soak(?:s)?\s+up\s+all\s+the\s+(?:love|affection)|loves?\s+attention|loves?\s+pets|lots\s+of\s+pets|plenty\s+of\s+love|love\s*bug|cuddler|velcro\s+cat|adores?\s+people|adores?\s+pets|full\s+of\s+love|cuddle\s+with|loves?\s+snuggles|snuggling\s+with|snuggle\s+near|and\s+snuggles|gentle\s+cuddles|total\s+sweetheart|loving\s+cuddly|pushy\s+for\s+love|loves?\s+to\s+snuggle|very\s+receptive\s+to\s+pets|sleep\s+next\s+to\s+you)\b/
+  );
+  if (affectionHits > 0) {
+    addScore('affection_sponge', 9 + Math.min(3, affectionHits));
+    neediness = Math.min(10, neediness + 2);
   }
 
-  // --- Adaptive Favorite Foods, Toys & Pet Zones ---
+  // Lap Seeker — ONLY when bio actually mentions laps, couch cuddles, or sleeping pressed against you!
+  const lapHits = match(
+    /\b(?:lap\b|laps\b|lap\s+time|lap\s+warming|warm\s+lap|sit\s+on\s+the\s+couch\s+and\s+cuddle|snuggle\s+in\s+bed|sleep\s+with\s+his\s+person|pressed\s+up\s+against\s+you|tucked\s+under\s+your\s+arm|smooshed\s+up\s+against\s+your\s+legs)\b/
+  );
+  if (lapHits > 0) {
+    addScore('lap_seeker', 9 + Math.min(2, lapHits));
+    neediness = Math.min(10, neediness + 1);
+  }
+
+  // Hold Tolerant / Floppy Ragdoll
+  const holdHits = match(
+    /\b(?:loves?\s+(?:being|to\s+be)\s+held|cuddling\s+in\s+your\s+lap\s+or\s+arms|purrs?\s+when\s+held|moment\s+you\s+scoop\s+her\s+up|world-?class\s+cuddler)\b/
+  );
+  if (holdHits > 0) {
+    addScore('hold_tolerant', 10);
+    neediness = Math.min(10, neediness + 1);
+  }
+  const floppyHits = match(/\b(?:floppy|goes?\s+limp|melts?\s+in\s+your\s+arms|ragdoll\s+flop)\b/);
+  if (floppyHits > 0) {
+    addScore('floppy_ragdoll', 10);
+  }
+
+  // Belly Trust Earned
+  const bellyHits = match(/\b(?:show\s+you\s+(?:her|his)\s+belly|belly\s+rubs?|tummy\s+rubs?|happy\s+rolls?\s+over\s+during\s+snuggle|rolls?\s+over\s+for\s+belly)\b/);
+  if (bellyHits > 0) {
+    addScore('belly_trust_earned', 10);
+  }
+
+  // Cheek & Chin Melter
+  const cheekHits = match(/\b(?:cheek\s+(?:rubs?|rubbins?|pets?|scratches?)|lean(?:s)?\s+into\s+your\s+hand|face\s+rubs?)\b/);
+  if (cheekHits > 0) {
+    addScore('cheek_rub_melter', 10);
+  }
+
+  // Chin Scratch Addict
+  const chinHits = match(/\b(?:chin\s+(?:scratch(?:es|ed)?|scritches?)|neck\s+scratch(?:es|ed)?|ear\s+(?:rubs?|massages?)|head\s+rubs?|forehead\s+rubs?|scritches)\b/);
+  if (chinHits > 0) {
+    addScore('chin_scratch_addict', 8 + Math.min(2, chinHits));
+  }
+
+  // Abrupt Petting Limit & Tail Flick Warner
+  const overstimHits = match(
+    /\b(?:overstimulated|may\s+bite\s+when\s+she's\s+had\s+enough|personal\s+space,\s+please|reading\s+her\s+signals|cat\s+body\s+language|space\s+when\s+needed)\b/
+  );
+  if (overstimHits > 0) {
+    addScore('tail_flick_warner', 9);
+    if (/\b(?:may\s+bite|had\s+enough|personal\s+space|space\s+when\s+needed|cat\s+body\s+language)\b/.test(t)) {
+      addScore('abrupt_boundary', 11);
+    }
+  }
+
+  // Defensive & Spicy — ONLY for actual human-directed spiciness/hissing/swatting/cantankerousness!
+  // Explicitly excludes Dolly's "rough play and unsolicited swats" with other cats/dogs!
+  const spicyHits = match(
+    /\b(?:cantankerous|hisses?\s+at|spicy|grumpy|defensive|lash\s+out\s+at\s+people|swats?\s+at\s+(?:people|humans|hands))\b/,
+    /other\s+cats|cats\s+or\s+dogs|other\s+pets|version\s+of\s+friendship/i
+  );
+  if (spicyHits > 0) {
+    addScore('defensive_spicy', 9);
+  }
+
+  // Gentle Softie
+  const gentleHits = match(
+    /\b(?:gentle\s+(?:soul|pets|companion|nature|approach|attention|cuddles)|sweet\s+nature|heart\s+of\s+gold|sweetest,?\s+happiest|soft-?natured|gentle\s+way\s+of\s+asking|sweet,\s+gentle)\b/
+  );
+  if (gentleHits > 0) {
+    addScore('gentle_softie', 7 + Math.min(2, gentleHits));
+  }
+
+  // Paw Sensitive
+  const pawHits = match(/\b(?:doesn't\s+like\s+(?:his|her|their)\s+paws|paw\s+sensitive|sensitive\s+paws|no\s+paws)\b/);
+  if (pawHits > 0) {
+    addScore('paw_sensitive', 10);
+  }
+
+  // --- 6. Vocal & Expressive (8 traits) ---
+  const vocalHits = match(
+    /\b(?:very\s+vocal|vocal\s+kitty|chatty|talker(?:s)?|full\s+conversation|have\s+a\s+conversation|have\s+conversations|started\s+talking|meowing\s+in\s+approval|meow\s+when\s+he\s+wants|isn't\s+afraid\s+to\s+let\s+you\s+know|loud\s+meow|narrates)\b/
+  );
+  if (vocalHits > 0) {
+    addScore('vocal_extrovert', 9 + Math.min(2, vocalHits));
+    vocal = Math.min(10, vocal + 3);
+  }
+
+  const trillHits = match(/\b(?:trill(?:s|ing)?|morning\s+trill|bring(?:s)?\s+(?:her|his)\s+toys\s+to\s+you|drag\s+his\s+ribbon\s+toy\s+over)\b/);
+  if (trillHits > 0) {
+    addScore('trill_leader', 10);
+    vocal = Math.min(10, vocal + 2);
+  }
+
+  const purrHits = match(
+    /\b(?:motorboat\s+purr|loud(?:est)?\s+purr(?:s)?|rumbly\s+purr|purr\s+motor|purr\s+machine|purrs?\s+(?:loudly|super\s+loudly|mightily|at\s+full\s+volume|up\s+a\s+storm|in\s+delighted\s+anticipation)|puts\s+the\s+purr\s+in|soft\s+purrs?)\b/
+  );
+  if (purrHits > 0) {
+    addScore('calming_purrer', 9 + Math.min(2, purrHits));
+    vocal = Math.min(10, vocal + 1);
+  }
+
+  const headbuttHits = match(/\b(?:headbutt(?:s|ing)?|headbonk(?:s)?|bunts?\s+your\s+hand)\b/);
+  if (headbuttHits > 0) {
+    addScore('headbutt_greeter', 10);
+  }
+
+  const slowBlinkHits = match(/\b(?:slow-?\s*blink(?:s|ing)?|direct\s+eye\s+contact|squint(?:s)?\s+(?:his|her)\s+eyes\s+in\s+bliss)\b/);
+  if (slowBlinkHits > 0) {
+    addScore('slow_blinker', 9);
+  } else if (shyHits > 0 && vocalHits === 0) {
+    addScore('slow_blinker', 4);
+  }
+
+  const snapHits = match(/\b(?:responds?\s+to\s+(?:the\s+shortened\s+)?name|comes?\s+when\s+called)\b/);
+  if (snapHits > 0) {
+    addScore('snap_responder', 9);
+  }
+
+  const chatterHits = match(/\b(?:chatter(?:s|ing)?|chirp(?:s|ing)?|watching\s+birds)\b/);
+  if (chatterHits > 0) {
+    addScore('chatter_chirper', 9);
+    vocal = Math.min(10, vocal + 1);
+  }
+
+  // --- 7. Quirks & Intellect (8 traits) ---
+  const puzzleHits = match(/\b(?:puzzle\s+genius|smart\s+cookie|clever|intelligent|opens?\s+doors|deep\s+thought)\b/);
+  if (puzzleHits > 0) {
+    addScore('puzzle_genius', 8);
+    intelligence = Math.min(10, intelligence + 2);
+  }
+
+  const sassyHits = match(
+    /\b(?:bossy|sassy|diva|judgemental|judgmental|attitude|star\s+power|main\s+character|has\s+opinions|strong\s+opinions|big\s+fan\s+of\s+having\s+his\s+way|bullied\s+by\s+a\s+cat|big\s+personality)\b/
+  );
+  if (sassyHits > 0) {
+    addScore('sassy_fickle', 8 + Math.min(2, sassyHits));
+    intelligence = Math.min(10, intelligence + 2);
+  }
+
+  const kneadHits = match(
+    /\b(?:makes?\s+biscuits|knead(?:s|ing)?|soft\s+bedding|soft\s+beds?|soft\s+places\s+to\s+sleep|soft\s+blank(?:ies|et)|donut\s+in)\b/
+  );
+  if (kneadHits > 0) {
+    addScore('kneading_baker', 8);
+  }
+
+  const foodHits = match(
+    /\b(?:foodie|wet\s+food|appreciative\s+of\s+food|nutritious\s+food|heart\s+is\s+won\s+right\s+through\s+his\s+stomach|full\s+food\s+bowls|belly\s+full\s+of\s+food|food,\s+comfort)\b/
+  );
+  if (foodHits > 0) {
+    addScore('food_motivated', 8);
+  }
+
+  const pickyHits = match(/\b(?:picky\s+eater|finicky\s+eater|gourmet)\b/);
+  if (pickyHits > 0) {
+    addScore('picky_gourmet', 9);
+  }
+
+  const curiousHits = match(
+    /\b(?:curious|explores?|wants?\s+to\s+explore|investigate\s+every\s+nook|desk\s+supervision|seeing\s+whatever\s+it\s+is\s+you're\s+doing|always\s+alert)\b/
+  );
+  if (curiousHits > 0) {
+    addScore('curious_explorer', 8 + Math.min(2, curiousHits));
+    intelligence = Math.min(10, intelligence + 2);
+  }
+
+  const deepStrokeHits = match(
+    /\b(?:gentle\s+slow\s+pets|rubs?\s+on\s+her\s+back|rump\s+scratch|being\s+brushed|good\s+brushing|long\s+slow\s+strokes)\b/
+  );
+  if (deepStrokeHits > 0) {
+    addScore('deep_stroke_lover', 8);
+  }
+
+  // --- 8. Bonded & Spotlight Dynamics (6 traits) ---
+  const jealousHits = match(/\b(?:outshine\s+my\s+bff|center\s+of\s+your\s+universe|demands?\s+your\s+life\s+revolve|jealous\s+of)\b/);
+  if (jealousHits > 0) {
+    addScore('jealous_spotlight', 9);
+  }
+
+  if (bondedRole === 'calm_anchor') {
+    addScore('social_anchor', 10);
+    addScore('bold_adventurer', 6);
+  } else if (
+    bondedRole !== null &&
+    /emotional\s+support|braver\s+of\s+the\s+pair|under\s+her\s+wing|more\s+outgoing\s+of\s+the\s+two/.test(t)
+  ) {
+    addScore('social_anchor', 9);
+    addScore('bold_adventurer', 5);
+  }
+
+  if (bondedRole === 'shy_follower') {
+    addScore('bonded_dependent', 9);
+    addScore('partner_mirror', 8);
+  } else if (
+    bondedRole !== null &&
+    /looks\s+to\s+(?:her|his)\s+(?:sister|brother)|for\s+(?:guidance|encouragement)|prefers?\s+letting\s+(?:her|him)\s+take\s+the\s+lead|takes?\s+their\s+cues\s+from/.test(
+      t
+    )
+  ) {
+    addScore('bonded_dependent', 9);
+    addScore('partner_mirror', 8);
+  }
+
+  // --- 9. Contradiction Resolution (Zero Conflicting Traits!) ---
+  const scoreOf = (id: string) => scores.get(id) ?? 0;
+  const resolveConflict = (a: string, b: string, preferAOnTie = true) => {
+    const sa = scoreOf(a);
+    const sb = scoreOf(b);
+    if (sa > 0 && sb > 0) {
+      if (sa > sb || (sa === sb && preferAOnTie)) {
+        scores.delete(b);
+      } else {
+        scores.delete(a);
+      }
+    }
+  };
+
+  // Pickup boundaries
+  if (scoreOf('pickup_hater') > 0) {
+    scores.delete('hold_tolerant');
+    scores.delete('floppy_ragdoll');
+  }
+  // Shy/guarded vs instant trust
+  const shyStrength = Math.max(
+    scoreOf('shy_gentle'),
+    scoreOf('slow_to_warm'),
+    scoreOf('skittish_hider'),
+    scoreOf('trauma_guarded'),
+    scoreOf('suspicious_skeptic')
+  );
+  if (shyStrength >= 6 && scoreOf('instant_trust') > 0) {
+    // If bio explicitly says "shy at first, warms up quickly", keep slow_to_warm and drop instant_trust
+    scores.delete('instant_trust');
+  }
+  if (shyStrength >= 7 && scoreOf('puppy_extrovert') > 0) {
+    // A shy/slow-to-warm cat who bonds deeply later is an affection_sponge, not a boundary-free puppy extrovert
+    scores.delete('puppy_extrovert');
+    addScore('affection_sponge', 4);
+  }
+  // Energy conflicts
+  resolveConflict('zoomie_sprinter', 'ultra_lazy', true);
+  resolveConflict('toy_fanatic', 'ultra_lazy', true);
+  // Temperament conflicts
+  resolveConflict('defensive_spicy', 'gentle_softie', true);
+  // Independent vs affection sponge
+  resolveConflict('independent_aloof', 'affection_sponge', false);
+  if (scoreOf('independent_aloof') > scoreOf('lap_seeker') && scoreOf('independent_aloof') >= 8) {
+    scores.delete('lap_seeker');
+  }
+  // Vocal vs quiet slow-blinker
+  if (scoreOf('vocal_extrovert') >= 8 && slowBlinkHits === 0) {
+    scores.delete('slow_blinker');
+  }
+  // Bonded role conflicts
+  resolveConflict('social_anchor', 'bonded_dependent', true);
+  if (scoreOf('social_anchor') > 0) {
+    scores.delete('partner_mirror');
+  }
+  if (bondedRole === null) {
+    scores.delete('bonded_dependent');
+    scores.delete('partner_mirror');
+    scores.delete('social_anchor');
+  }
+
+  // --- 10. Rank by Evidence Score & Honest Age/Breed Defaults for Sparse Bios ---
+  let ranked = [...scores.entries()]
+    .filter(([, s]) => s > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([id]) => id);
+
+  if (ranked.length < 3) {
+    const fallbackPool: string[] = [];
+    const isSpicyOrBitey = scoreOf('defensive_spicy') > 0 || scoreOf('play_bitey_rascal') > 0;
+    if (ageMonths <= 9) {
+      fallbackPool.push('curious_explorer', 'zoomie_sprinter', 'toy_fanatic');
+    } else if (ageMonths >= 96) {
+      fallbackPool.push('nap_champion', 'calm_observer', isSpicyOrBitey ? 'independent_aloof' : 'gentle_softie');
+    } else {
+      if (/\bsiamese|oriental|bengal\b/.test(breedLower)) {
+        fallbackPool.push('vocal_extrovert', 'curious_explorer');
+      } else if (/\bragdoll|persian|himalayan\b/.test(breedLower)) {
+        fallbackPool.push(isSpicyOrBitey ? 'calm_observer' : 'gentle_softie', 'calm_observer');
+      } else if (/\brussian\s+blue\b/.test(breedLower)) {
+        fallbackPool.push('quiet_shadow', isSpicyOrBitey ? 'calm_observer' : 'gentle_softie');
+      }
+      fallbackPool.push(
+        'curious_explorer',
+        isSpicyOrBitey ? 'independent_aloof' : 'gentle_softie',
+        'calm_observer'
+      );
+    }
+    const existing = new Set(ranked);
+    for (const fb of fallbackPool) {
+      if (ranked.length >= 3) break;
+      if (!existing.has(fb) && scoreOf(fb) > -50) {
+        ranked.push(fb);
+        existing.add(fb);
+      }
+    }
+  }
+
+  const finalTraits = ranked.slice(0, 8);
+  const traitSet = new Set(finalTraits);
+
+  // Calibrate vocal/energy/neediness keys for consistency with final traits
+  if (traitSet.has('vocal_extrovert')) vocal = Math.max(vocal, 8);
+  if (traitSet.has('slow_blinker') && !traitSet.has('vocal_extrovert') && !traitSet.has('trill_leader')) {
+    vocal = Math.min(vocal, 4);
+  }
+  if (traitSet.has('ultra_lazy')) energy = Math.min(energy, 3);
+  if (traitSet.has('affection_sponge')) neediness = Math.max(neediness, 7);
+  if (traitSet.has('independent_aloof')) neediness = Math.min(neediness, 3);
+
+  // --- 11. Adaptive Favorite Foods, Toys & Pet Zones ---
   const favFoods = new Set<FoodId>();
   if (/wet\s+food|pate/.test(t)) favFoods.add('wet_pate');
-  if (traits.has('shy_gentle') || traits.has('slow_to_warm')) {
+  if (traitSet.has('shy_gentle') || traitSet.has('slow_to_warm') || /churu|tube\s+treat/.test(t)) {
     favFoods.add('tuna_puree');
     favFoods.add('salmon_treats');
   }
@@ -530,21 +1162,23 @@ export function inferAdaptiveProfile(
     favFoods.add('chicken_bites');
     favFoods.add('freeze_dried_minnows');
   }
-  if (/playful|zoomies|diva/.test(t)) favFoods.add('catnip_drops');
+  if (/playful|zoomies|diva|catnip/.test(t)) favFoods.add('catnip_drops');
   if (favFoods.size === 0) {
     favFoods.add('wet_pate');
     favFoods.add('salmon_treats');
   }
 
   const favToys = new Set<ToyId>();
-  if (/fuzzy\s+mice|mouse/.test(t)) favToys.add('catnip_mouse');
-  if (/crinkle|tunnel|box/.test(t) || traits.has('shy_gentle')) favToys.add('crinkle_tunnel');
-  if (/wand|play/.test(t) || energy >= 6) favToys.add('feather_wand');
-  if (/zoomies|ball|kitten/.test(t) || energy >= 7) {
+  if (/fuzzy\s+mice|rattling\s+mice|mouse/.test(t)) favToys.add('catnip_mouse');
+  if (/crinkle|tunnel|box|hidey/.test(t) || traitSet.has('shy_gentle') || traitSet.has('under_bed_lurker')) {
+    favToys.add('crinkle_tunnel');
+  }
+  if (/wand|string\s+toy|ribbon|play/.test(t) || energy >= 6) favToys.add('feather_wand');
+  if (/zoomies|ball|spring|kitten/.test(t) || energy >= 7) {
     favToys.add('rolling_ball');
     favToys.add('laser_pointer');
   }
-  if (intelligence >= 7) {
+  if (intelligence >= 7 || traitSet.has('smart_toy_lover') || traitSet.has('puzzle_genius')) {
     favToys.add('leaf_puzzle');
     favToys.add('treat_maze');
   }
@@ -552,16 +1186,29 @@ export function inferAdaptiveProfile(
 
   const likedZones = new Set<PetZone>(['chin', 'head', 'ears']);
   const dislikedZones = new Set<PetZone>(['paws']);
-  if (/rump\s+scratch|back|scritches|pets/.test(t)) likedZones.add('back');
-  if (/belly|cuddler|lovebug|lap/.test(t) && !traits.has('defensive_spicy')) {
+  if (/rump\s+scratch|back|scritches|pets|brushing|brushed/.test(t)) likedZones.add('back');
+  if (
+    (traitSet.has('belly_trust_earned') || /belly|cuddler|lovebug|lap/.test(t)) &&
+    !traitSet.has('defensive_spicy') &&
+    !isWorkingCat
+  ) {
     likedZones.add('belly_high_trust');
     dislikedZones.add('belly_low_trust');
   } else {
     dislikedZones.add('belly');
   }
 
-  const isShy = traits.has('shy_gentle') || traits.has('slow_to_warm');
-  const trust_thresholds = isShy ? { warm: 58, deep: 82 } : { warm: 35, deep: 72 };
+  const isShy =
+    traitSet.has('shy_gentle') ||
+    traitSet.has('slow_to_warm') ||
+    traitSet.has('skittish_hider') ||
+    traitSet.has('trauma_guarded') ||
+    traitSet.has('suspicious_skeptic');
+  const trust_thresholds = isWorkingCat
+    ? { warm: 72, deep: 92 }
+    : isShy
+      ? { warm: 58, deep: 82 }
+      : { warm: 35, deep: 72 };
 
   return {
     key_intelligence: Math.max(1, Math.min(10, intelligence)),
@@ -572,7 +1219,7 @@ export function inferAdaptiveProfile(
     stress_gi_sensitive: giSensitive,
     special_needs: [...needs],
     care_notes: careNotes,
-    personalities: [...traits].slice(0, 8),
+    personalities: finalTraits,
     favorite_foods: [...favFoods].slice(0, 4),
     favorite_toys: [...favToys].slice(0, 4),
     liked_pet_zones: [...likedZones],
@@ -678,7 +1325,13 @@ export function adaptMeowListingToCats(
         raw.physical?.color?.secondary || '',
         ageMonths
       );
-      const adapted = inferAdaptiveProfile(memberName, `${memberDesc}\n${fullBio}`, ageMonths, 'mutual_pair');
+      const adapted = inferAdaptiveProfile(
+        memberName,
+        `${memberDesc}\n${fullBio}`,
+        ageMonths,
+        'mutual_pair',
+        memberDesc
+      );
       return {
         id,
         name: memberName,
@@ -710,11 +1363,11 @@ export function adaptMeowListingToCats(
     return members;
   }
 
-  // Case 2: Bonded Pair Listing ("Natasha & Vera", "Cady & Regina", "Dewey & Louie")
+  // Case 2: Bonded Pair Listing ("Natasha & Vera", "Cady & Regina", "Dewey & Louie", "Arti & Sable -CH")
   const pairMatch = raw.animalName.match(/^([^&]+?)\s*&\s*([^&]+)$/);
   if (pairMatch) {
-    const nameA = pairMatch[1].trim();
-    const nameB = pairMatch[2].trim();
+    const nameA = extractCleanCatName(pairMatch[1].trim());
+    const nameB = extractCleanCatName(pairMatch[2].trim());
     const idA = `${raw.animalId}-a`;
     const idB = `${raw.animalId}-b`;
 
@@ -727,8 +1380,8 @@ export function adaptMeowListingToCats(
     const ctxA = extractIndividualBioContext(fullBio, nameA, bioAliasB);
     const ctxB = extractIndividualBioContext(fullBio, bioAliasB, nameA);
 
-    const aIsShy = /shy|reserved|uncertain|slow\s+to\s+come\s+around|guidance/i.test(ctxA);
-    const bIsShy = /shy|reserved|uncertain|slow\s+to\s+come\s+around|guidance/i.test(ctxB);
+    const aIsShy = /shy|reserved|timid|uncertain|slow\s+to\s+come\s+around|guidance|encouragement/i.test(ctxA);
+    const bIsShy = /shy|reserved|timid|uncertain|slow\s+to\s+come\s+around|guidance|encouragement/i.test(ctxB);
     const roleA = aIsShy && !bIsShy ? 'shy_follower' : !aIsShy && bIsShy ? 'calm_anchor' : 'mutual_pair';
     const roleB = bIsShy && !aIsShy ? 'shy_follower' : !bIsShy && aIsShy ? 'calm_anchor' : 'mutual_pair';
 
@@ -748,8 +1401,8 @@ export function adaptMeowListingToCats(
     visA.size_scale = sharedScale;
     visB.size_scale = sharedScale;
 
-    const adaptA = inferAdaptiveProfile(nameA, ctxA, ageMonths, roleA);
-    const adaptB = inferAdaptiveProfile(nameB, ctxB, ageMonths, roleB);
+    const adaptA = inferAdaptiveProfile(nameA, ctxA, ageMonths, roleA, baseBreed);
+    const adaptB = inferAdaptiveProfile(nameB, ctxB, ageMonths, roleB, baseBreed);
 
     const breedA =
       ctxA.match(/domestic\s+(?:short|medium|long)\s*hair\s+[a-z/ ]{3,26}/i)?.[0]?.trim() ||
@@ -805,15 +1458,16 @@ export function adaptMeowListingToCats(
   }
 
   // Case 3: Solo Cat Listing
+  const ownBio = sliceOwnBioIfMultiCat(raw.animalName, fullBio);
   const visual = inferVisualFromText(
     raw.animalName,
-    fullBio,
+    ownBio,
     baseBreed,
     raw.physical?.color?.primary || '',
     raw.physical?.color?.secondary || '',
     ageMonths
   );
-  const adapted = inferAdaptiveProfile(raw.animalName, fullBio, ageMonths, null);
+  const adapted = inferAdaptiveProfile(raw.animalName, ownBio, ageMonths, null, baseBreed);
   const breedLabel = [baseBreed, raw.physical?.color?.primary].filter(Boolean).join(' · ');
 
   return [
@@ -843,26 +1497,79 @@ export function adaptMeowListingToCats(
 
 export const adaptShelterListingToCats = adaptMeowListingToCats;
 
+function nameMatchesText(cleanName: string, text: string): boolean {
+  if (!cleanName || cleanName.length < 2) return false;
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`\\b${esc(cleanName)}\\b`, 'i').test(text)) return true;
+  // Tolerate trailing silent 'h' spelling variants in shelter listings (e.g. Delilah/Delila, Hannah/Hanna)
+  if (cleanName.length >= 5 && /h$/i.test(cleanName)) {
+    const withoutH = cleanName.slice(0, -1);
+    if (new RegExp(`\\b${esc(withoutH)}\\b`, 'i').test(text)) return true;
+  }
+  return false;
+}
+
 /**
- * Cross-links solo cats whose bios mention being bonded with another cat on the roster
- * (so if MEOW Cat Rescue ever posts two bonded cats as separate listings, they auto-link!).
+ * Cross-links solo cats whose names or bios mention being bonded with another cat on the roster
+ * (e.g. "Winter (and Luna)" + "Luna (and Winter)", "Dayle - Bonded W/ Maggie" + "Maggie - Bonded W/ Dayle"),
+ * determines their anchor/follower bonded roles, and re-adapts their individual personalities accordingly!
  */
 export function linkCrossReferencedBondedPairs(cats: CatProfile[]): CatProfile[] {
   const result = cats.map((c) => ({ ...c }));
   for (const cat of result) {
     if (cat.bonded_partner_id) continue;
-    const bioLower = cat.bio.toLowerCase();
-    if (!/\bbonded\s+(?:with|to|pair)\b|\bmust\s+be\s+adopted\s+with\b/.test(bioLower)) continue;
-    for (const candidate of result) {
-      if (candidate.id === cat.id || candidate.bonded_partner_id) continue;
-      const re = new RegExp(`\\b${candidate.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
-      if (re.test(cat.bio)) {
-        cat.bonded_partner_id = candidate.id;
-        cat.bonded_role = cat.bonded_role || 'mutual_pair';
-        candidate.bonded_partner_id = cat.id;
-        candidate.bonded_role = candidate.bonded_role || 'mutual_pair';
-        break;
-      }
+    const combined = `${cat.name}\n${cat.bio}`;
+    const combinedLower = combined.toLowerCase();
+
+    // Respect explicit negations like "they aren't a bonded pair" / "not a bonded pair"
+    const explicitlyNotBonded = /\b(?:aren't|are\s+not|not)\s+a\s+bonded\s+pair\b/i.test(combinedLower);
+    const hasBondedSignal =
+      !explicitlyNotBonded &&
+      /\bbonded\s+(?:(?:with|to|pair)\b|w\/)|\bmust\s+(?:be\s+adopted|go\s+home)\s+(?:with|together)\b|\(\s*and\s+[a-z]/i.test(
+        combinedLower
+      );
+    if (!hasBondedSignal) continue;
+
+    const myClean = extractCleanCatName(cat.name);
+    const eligible = result.filter(
+      (candidate) =>
+        candidate.id !== cat.id &&
+        !candidate.bonded_partner_id &&
+        !(cat.shelter_id && candidate.shelter_id && cat.shelter_id !== candidate.shelter_id) &&
+        extractCleanCatName(candidate.name).toLowerCase() !== myClean.toLowerCase()
+    );
+    // Prefer a partner explicitly named in `cat.name` (e.g. "Sammy (and Eddie)", "Dayle - Bonded W/ Maggie")
+    // before falling back to bio mentions (e.g. littermate list in intro paragraph).
+    const matchedCandidate =
+      eligible.find((c) => nameMatchesText(extractCleanCatName(c.name), cat.name)) ??
+      eligible.find((c) => nameMatchesText(extractCleanCatName(c.name), cat.bio));
+
+    if (matchedCandidate) {
+      const candidate = matchedCandidate;
+      cat.bonded_partner_id = candidate.id;
+      candidate.bonded_partner_id = cat.id;
+
+      const ctxA = sliceOwnBioIfMultiCat(cat.name, cat.bio);
+      const ctxB = sliceOwnBioIfMultiCat(candidate.name, candidate.bio);
+
+      const aIsShy =
+        /shy|reserved|timid|uncertain|nervous|slow\s+to\s+come\s+around|retreats\s+when|guidance/i.test(ctxA) &&
+        !/more\s+outgoing\s+of\s+the\s+two|outgoing\s+friendly/i.test(ctxA);
+      const bIsShy =
+        /shy|reserved|timid|uncertain|nervous|slow\s+to\s+come\s+around|retreats\s+when|guidance/i.test(ctxB) &&
+        !/more\s+outgoing\s+of\s+the\s+two|outgoing\s+friendly/i.test(ctxB);
+
+      const roleA = aIsShy && !bIsShy ? 'shy_follower' : !aIsShy && bIsShy ? 'calm_anchor' : 'mutual_pair';
+      const roleB = bIsShy && !aIsShy ? 'shy_follower' : !bIsShy && aIsShy ? 'calm_anchor' : 'mutual_pair';
+
+      cat.bonded_role = roleA;
+      candidate.bonded_role = roleB;
+
+      // Re-adapt each linked partner with their resolved bondedRole & individual bio slice
+      const reA = inferAdaptiveProfile(cat.name, ctxA, cat.age_months, roleA, cat.breed_description);
+      const reB = inferAdaptiveProfile(candidate.name, ctxB, candidate.age_months, roleB, candidate.breed_description);
+      Object.assign(cat, reA);
+      Object.assign(candidate, reB);
     }
   }
   return result;

@@ -1,6 +1,23 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, CircleDot, Feather, Heart, Moon, Sparkles, Sun, Sunrise, Volume2, VolumeX, X } from 'lucide-react';
-import type { CatRuntimeEntity, SpriteAnimState } from '../../types/cat';
+import {
+  ArrowLeft,
+  CircleDot,
+  ExternalLink,
+  Feather,
+  Gamepad2,
+  Heart,
+  Moon,
+  Sparkles,
+  Sun,
+  Sunrise,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import type { CatProfile, CatRuntimeEntity, SpriteAnimState } from '../../types/cat';
+import { getProxiedPhotoUrl } from '../../lib/catStore';
+import { formatAgeMonths } from '../shelter/CageCard';
 
 export type RoomAmbiance = 'morning' | 'golden' | 'cozy_night';
 
@@ -9,9 +26,11 @@ interface RoomHUDProps {
   crouching: boolean;
   muted: boolean;
   ambiance: RoomAmbiance;
+  showJoystick: boolean;
   activeHandToy: 'wand' | 'laser' | null;
   hoverHint: string | null;
   onToggleMute: () => void;
+  onToggleJoystick: () => void;
   onCycleAmbiance: () => void;
   onSelectHandToy: (toy: 'wand' | 'laser' | null) => void;
   onTossBall: () => void;
@@ -55,16 +74,16 @@ function MiniPixelBar({
     <div
       style={{
         display: 'grid',
-        gridTemplateColumns: '52px 1fr 34px',
+        gridTemplateColumns: '46px 1fr 32px',
         alignItems: 'center',
-        gap: '0.32rem',
-        fontSize: '0.66rem',
+        gap: '0.28rem',
+        fontSize: '0.64rem',
       }}
     >
       <span style={{ fontFamily: 'var(--font-pixel)', color: '#f3e7d5' }}>{label}</span>
       <div
         style={{
-          height: 9,
+          height: 8,
           background: 'rgba(15, 11, 9, 0.72)',
           border: '1.5px solid rgba(255, 240, 220, 0.4)',
           borderRadius: 3,
@@ -89,7 +108,7 @@ function MiniPixelBar({
           fontFamily: 'var(--font-mono)',
           color: '#fff6ea',
           textAlign: 'right',
-          fontSize: '0.66rem',
+          fontSize: '0.64rem',
         }}
       >
         {maxLabel ?? `${Math.round(value)}`}
@@ -181,7 +200,7 @@ function getMoodBadges(cat: CatRuntimeEntity): { icon: string; label: string; wa
   if (badges.length === 0) {
     badges.push({ icon: '🐾', label: cat.state === 'WATCHING' ? 'Observing' : cat.state.toLowerCase().replace('_', ' ') });
   }
-  return badges.slice(0, 4);
+  return badges.slice(0, 3);
 }
 
 export function RoomHUD({
@@ -189,106 +208,139 @@ export function RoomHUD({
   crouching,
   muted,
   ambiance,
+  showJoystick,
   activeHandToy,
   hoverHint,
   onToggleMute,
+  onToggleJoystick,
   onCycleAmbiance,
   onSelectHandToy,
   onTossBall,
   onSnapCall,
 }: RoomHUDProps) {
+  const [photoPreviewCat, setPhotoPreviewCat] = useState<CatProfile | null>(null);
+  const previewPhotoUrl = photoPreviewCat ? getProxiedPhotoUrl(photoPreviewCat.photo_url) : undefined;
+
   return (
     <>
-      {/* Minimalist Top Bar: Left Cat Status Strip + Right Mute/Exit Only */}
-      <div
-        style={{
-          position: 'fixed',
-          top: 10,
-          left: 10,
-          right: 10,
-          zIndex: 25,
-          display: 'flex',
-          alignItems: 'flex-start',
-          justifyContent: 'space-between',
-          gap: '0.6rem',
-          flexWrap: 'wrap',
-          pointerEvents: 'none',
-        }}
-      >
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+      {/* Responsive Top Bar: Left Cat Status Strip (with Real Photo Avatar) + Right Controls */}
+      <div className="room-hud-top">
+        <div className="room-hud-cats">
           {cats.map((cat) => {
             const trustTen = (cat.stats.trust / 10).toFixed(1);
             const moods = getMoodBadges(cat);
+            const avatarUrl = getProxiedPhotoUrl(cat.profile.photo_url);
             return (
               <section
                 key={cat.profile.id}
                 aria-label={`${cat.profile.name} live status`}
-                style={{
-                  width: cats.length > 1 ? 186 : 212,
-                  padding: '0.45rem 0.6rem',
-                  borderRadius: 12,
-                  background: 'rgba(28, 21, 18, 0.84)',
-                  backdropFilter: 'blur(6px)',
-                  border: '2px solid rgba(243, 224, 198, 0.32)',
-                  boxShadow: '0 6px 18px rgba(0,0,0,0.32)',
-                  color: '#fff',
-                  pointerEvents: 'auto',
-                }}
+                className={`room-hud-card ${cats.length > 1 ? 'pair' : ''}`}
               >
                 <div
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    justifyContent: 'space-between',
+                    gap: '0.45rem',
                     marginBottom: '0.26rem',
                   }}
                 >
-                  <span style={{ fontWeight: 700, fontSize: '0.9rem', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    <span
-                      style={{
-                        width: 9,
-                        height: 9,
-                        borderRadius: 3,
-                        background: cat.profile.visual_config.primary_hex,
-                        border: '1.5px solid #fff',
-                        display: 'inline-block',
+                  {avatarUrl && (
+                    <button
+                      type="button"
+                      className="room-hud-avatar-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPhotoPreviewCat(cat.profile);
                       }}
-                    />
-                    {cat.profile.name}
-                  </span>
-                  {cats.length > 1 && (
-                    <Heart size={12} fill="#e3a82b" color="#e3a82b" aria-hidden="true" />
+                      aria-label={`View real photo of ${cat.profile.name}`}
+                      title={`Click to view real photo of ${cat.profile.name}`}
+                    >
+                      <img
+                        src={avatarUrl}
+                        alt={`Real photo of ${cat.profile.name}`}
+                        onError={(e) => {
+                          if (cat.profile.photo_url && e.currentTarget.src !== cat.profile.photo_url) {
+                            e.currentTarget.src = cat.profile.photo_url;
+                          } else {
+                            e.currentTarget.style.display = 'none';
+                          }
+                        }}
+                      />
+                    </button>
                   )}
-                  <span
-                    style={{
-                      fontSize: '0.56rem',
-                      fontFamily: 'var(--font-pixel)',
-                      padding: '0.08rem 0.34rem',
-                      borderRadius: 999,
-                      background: 'rgba(227, 168, 43, 0.22)',
-                      border: '1px solid rgba(227, 168, 43, 0.45)',
-                      color: '#ffe299',
-                    }}
-                  >
-                    {POSE_LABELS[cat.animState] ?? cat.animState}
-                  </span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 4,
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontWeight: 700,
+                          fontSize: '0.88rem',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          minWidth: 0,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {!avatarUrl && (
+                          <span
+                            style={{
+                              width: 9,
+                              height: 9,
+                              borderRadius: 3,
+                              background: cat.profile.visual_config.primary_hex,
+                              border: '1.5px solid #fff',
+                              display: 'inline-block',
+                              flexShrink: 0,
+                            }}
+                          />
+                        )}
+                        {cat.profile.name}
+                        {cats.length > 1 && (
+                          <Heart size={11} fill="#e3a82b" color="#e3a82b" aria-hidden="true" />
+                        )}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: '0.54rem',
+                          fontFamily: 'var(--font-pixel)',
+                          padding: '0.08rem 0.3rem',
+                          borderRadius: 999,
+                          background: 'rgba(227, 168, 43, 0.22)',
+                          border: '1px solid rgba(227, 168, 43, 0.45)',
+                          color: '#ffe299',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {POSE_LABELS[cat.animState] ?? cat.animState}
+                      </span>
+                    </div>
+                  </div>
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.18rem' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.16rem' }}>
                   <MiniPixelBar label="TRUST" value={cat.stats.trust} maxLabel={`${trustTen}/10`} color="#e3a82b" />
                   <MiniPixelBar label="HLTH" value={cat.stats.health} color="#58b97c" />
                   <MiniPixelBar label="ENRG" value={cat.stats.energy} color="#5eb6e8" />
                   <MiniPixelBar label="HNGR" value={cat.stats.hunger} color="#e58052" />
                 </div>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.2rem', marginTop: '0.3rem' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.18rem', marginTop: '0.26rem' }}>
                   {moods.map((m, i) => (
                     <span
                       key={i}
                       style={{
-                        fontSize: '0.58rem',
+                        fontSize: '0.56rem',
                         fontFamily: 'var(--font-pixel)',
-                        padding: '0.1rem 0.34rem',
+                        padding: '0.08rem 0.3rem',
                         borderRadius: 6,
                         background: m.warn ? 'rgba(209, 69, 53, 0.85)' : 'rgba(255, 244, 228, 0.14)',
                         color: '#fff',
@@ -303,22 +355,33 @@ export function RoomHUD({
           })}
         </div>
 
-        {/* Minimal Right Controls: Mute + Exit + Posture Indicator */}
-        <div
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'flex-end',
-            gap: '0.35rem',
-            pointerEvents: 'auto',
-          }}
-        >
-          <div style={{ display: 'flex', gap: '0.35rem' }}>
+        {/* Right Controls: Lighting + Joystick Toggle + Mute + Exit */}
+        <div className="room-hud-actions">
+          <div className="room-hud-actions-row">
+            <button
+              type="button"
+              onClick={onToggleJoystick}
+              className="btn btn-sm"
+              aria-pressed={showJoystick}
+              style={{
+                padding: '0.3rem 0.55rem',
+                gap: 5,
+                background: showJoystick ? 'var(--accent-gold)' : 'var(--bg-card)',
+                color: 'var(--ink)',
+              }}
+              aria-label={showJoystick ? 'Hide on-screen joystick' : 'Show on-screen joystick'}
+              title={showJoystick ? 'Hide on-screen joystick' : 'Show on-screen joystick'}
+            >
+              <Gamepad2 size={15} aria-hidden="true" />
+              <span className="room-hud-btn-label" style={{ fontSize: '0.7rem', fontFamily: 'var(--font-pixel)' }}>
+                Stick
+              </span>
+            </button>
             <button
               type="button"
               onClick={onCycleAmbiance}
               className="btn btn-sm"
-              style={{ padding: '0.3rem 0.6rem', gap: 5 }}
+              style={{ padding: '0.3rem 0.55rem', gap: 5 }}
               aria-label="Switch room lighting ambiance"
               title="Switch room lighting: Morning Sun / Golden Hour / Cozy Fairy Lights"
             >
@@ -329,7 +392,7 @@ export function RoomHUD({
               ) : (
                 <Moon size={14} aria-hidden="true" />
               )}
-              <span style={{ fontSize: '0.72rem', fontFamily: 'var(--font-pixel)' }}>
+              <span className="room-hud-btn-label" style={{ fontSize: '0.7rem', fontFamily: 'var(--font-pixel)' }}>
                 {ambiance === 'morning' ? 'Day' : ambiance === 'golden' ? 'Golden' : 'Cozy'}
               </span>
             </button>
@@ -343,9 +406,9 @@ export function RoomHUD({
             >
               {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
             </button>
-            <Link to="/" className="btn btn-primary btn-sm" style={{ padding: '0.3rem 0.7rem' }}>
+            <Link to="/" className="btn btn-primary btn-sm" style={{ padding: '0.3rem 0.65rem' }}>
               <ArrowLeft size={14} aria-hidden="true" />
-              Exit
+              <span>Exit</span>
             </Link>
           </div>
           {crouching && (
@@ -356,7 +419,7 @@ export function RoomHUD({
                 background: 'rgba(74, 138, 100, 0.92)',
                 color: '#fff',
                 fontFamily: 'var(--font-pixel)',
-                fontSize: '0.62rem',
+                fontSize: '0.6rem',
               }}
             >
               CROUCHING (-50% STARTLE)
@@ -365,25 +428,11 @@ export function RoomHUD({
         </div>
       </div>
 
-      {/* Cozy Quick-Play & Care Dock (bottom-right, warm Pixilart palette) */}
+      {/* Cozy Quick-Play & Care Dock */}
       <div
         role="toolbar"
         aria-label="Quick play and care actions"
-        style={{
-          position: 'fixed',
-          bottom: 48,
-          right: 14,
-          zIndex: 24,
-          display: 'flex',
-          alignItems: 'center',
-          gap: '0.36rem',
-          padding: '0.35rem 0.45rem',
-          borderRadius: 14,
-          background: 'rgba(28, 21, 18, 0.86)',
-          backdropFilter: 'blur(6px)',
-          border: '2px solid rgba(243, 224, 198, 0.34)',
-          boxShadow: '0 8px 22px rgba(0,0,0,0.34)',
-        }}
+        className="room-quick-dock"
       >
         <button
           type="button"
@@ -467,30 +516,77 @@ export function RoomHUD({
         )}
       </div>
 
-      {/* Contextual visual hover hint at bottom-center (tells user what mouse interaction does) */}
-      <div
-        style={{
-          position: 'fixed',
-          bottom: 12,
-          left: '50%',
-          transform: 'translateX(-50%)',
-          zIndex: 18,
-          padding: '0.38rem 0.8rem',
-          borderRadius: 999,
-          background: 'rgba(24, 18, 15, 0.76)',
-          color: 'rgba(255, 245, 232, 0.92)',
-          fontSize: '0.73rem',
-          fontFamily: 'var(--font-mono)',
-          pointerEvents: 'none',
-          whiteSpace: 'nowrap',
-          maxWidth: 'calc(100vw - 24px)',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-        }}
-      >
+      {/* Contextual hint at bottom-center (adapts for touch vs desktop) */}
+      <div className="room-hover-hint">
         {hoverHint ??
-          'Click Cupboard or Toy Box to open & drag items · Drag cat to stroke/scratch · Scroll or C to crouch · Space: pspsps'}
+          (showJoystick
+            ? 'Use joystick to move · Tap Cupboard/Toy Box · Drag cat to pet · Tap cat photo to zoom'
+            : 'Click Cupboard or Toy Box · Drag cat to stroke/scratch · Scroll or C to crouch · Space: pspsps')}
       </div>
+
+      {/* Real Cat Photo Lightbox inside the Room */}
+      {photoPreviewCat && previewPhotoUrl && (
+        <div
+          className="room-photo-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Real shelter photo of ${photoPreviewCat.name}`}
+          onClick={() => setPhotoPreviewCat(null)}
+        >
+          <div
+            className="room-photo-lightbox-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={previewPhotoUrl}
+              alt={`${photoPreviewCat.shelter_name ?? 'Shelter'} photo of ${photoPreviewCat.name}`}
+              onError={(e) => {
+                if (photoPreviewCat.photo_url && e.currentTarget.src !== photoPreviewCat.photo_url) {
+                  e.currentTarget.src = photoPreviewCat.photo_url;
+                }
+              }}
+            />
+            <div
+              style={{
+                padding: '0.85rem 1rem',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.75rem',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '1.1rem' }}>{photoPreviewCat.name}</div>
+                <div style={{ fontSize: '0.82rem', color: 'var(--ink-muted)' }}>
+                  {photoPreviewCat.breed_description} · {formatAgeMonths(photoPreviewCat.age_months)}
+                  {photoPreviewCat.shelter_name ? ` · ${photoPreviewCat.shelter_name}` : ''}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '0.45rem' }}>
+                {photoPreviewCat.external_url && (
+                  <a
+                    href={photoPreviewCat.external_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-sage btn-sm"
+                  >
+                    <ExternalLink size={14} aria-hidden="true" />
+                    Adopt
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setPhotoPreviewCat(null)}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

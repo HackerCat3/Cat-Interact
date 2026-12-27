@@ -9,6 +9,7 @@ import {
   adaptShelterListingToCats,
   computeAgeSizeScale,
   getAgeLifeStage,
+  inferAdaptiveProfile,
   linkCrossReferencedBondedPairs,
   type RawMeowAnimal,
 } from '../engine/catProfileAdapter';
@@ -26,6 +27,7 @@ import {
 } from '../data/shelters';
 
 const STORAGE_KEY_V4 = 'cat_interact_shelters_v4';
+const PROFILE_ADAPTER_VERSION = 2;
 const LEGACY_STORAGE_KEY_V3 = 'cat_interact_meow_roster_v3';
 const LEGACY_STORAGE_KEY_PURRHAVEN = 'purrhaven_meow_roster_v3';
 const PETFINDER_GQL = 'https://psl.petfinder.com/graphql';
@@ -56,6 +58,7 @@ export interface NearbySearchMeta {
 }
 
 export interface MultiShelterState {
+  profileAdapterVersion?: number;
   selectedShelterId: string;
   autoSyncEnabled: boolean;
   customShelters: ShelterConfig[];
@@ -173,6 +176,7 @@ export function getPixelatorPhotoUrls(url: string | null | undefined): string[] 
 
 function createEmptyMultiShelterState(): MultiShelterState {
   return {
+    profileAdapterVersion: PROFILE_ADAPTER_VERSION,
     selectedShelterId: DEFAULT_SHELTER_ID,
     autoSyncEnabled: true,
     customShelters: [],
@@ -193,7 +197,44 @@ function readMultiShelterState(): MultiShelterState {
     if (rawV4) {
       const parsed = JSON.parse(rawV4) as Partial<MultiShelterState>;
       if (parsed && typeof parsed === 'object') {
-        return {
+        const byShelterRaw =
+          parsed.byShelter && typeof parsed.byShelter === 'object' ? parsed.byShelter : {};
+        const needsReAdapt = (parsed.profileAdapterVersion ?? 1) < PROFILE_ADAPTER_VERSION;
+        const builtInIds = new Set(BUILT_IN_SHELTERS.map((s) => s.id));
+        const byShelter: Record<string, StoredShelterRoster> = {};
+
+        for (const [sid, roster] of Object.entries(byShelterRaw)) {
+          if (!roster || typeof roster !== 'object') continue;
+          if (needsReAdapt && Array.isArray(roster.cats) && roster.cats.length > 0) {
+            if (builtInIds.has(normalizeShelterId(sid))) {
+              // Refresh built-in shelter rosters from the upgraded bundled adapter while preserving overrides & dismissals
+              byShelter[sid] = {
+                ...roster,
+                cats: [],
+              };
+            } else {
+              // Re-infer personalities/keys/needs on cached custom/nearby shelter cats
+              byShelter[sid] = {
+                ...roster,
+                cats: roster.cats.map((cat) => ({
+                  ...cat,
+                  ...inferAdaptiveProfile(
+                    cat.name,
+                    cat.bio,
+                    cat.age_months,
+                    cat.bonded_role,
+                    cat.breed_description
+                  ),
+                })),
+              };
+            }
+          } else {
+            byShelter[sid] = roster;
+          }
+        }
+
+        const hydrated: MultiShelterState = {
+          profileAdapterVersion: PROFILE_ADAPTER_VERSION,
           selectedShelterId:
             typeof parsed.selectedShelterId === 'string' && parsed.selectedShelterId
               ? parsed.selectedShelterId
@@ -211,9 +252,13 @@ function readMultiShelterState(): MultiShelterState {
             parsed.nearbyMeta && typeof parsed.nearbyMeta === 'object'
               ? parsed.nearbyMeta
               : null,
-          byShelter: parsed.byShelter && typeof parsed.byShelter === 'object' ? parsed.byShelter : {},
+          byShelter,
           manualCats: Array.isArray(parsed.manualCats) ? parsed.manualCats : [],
         };
+        if (needsReAdapt) {
+          writeMultiShelterState(hydrated);
+        }
+        return hydrated;
       }
     }
 
@@ -484,7 +529,12 @@ function getShelterRosterMerged(
   if (stored && stored.cats.length > 0) {
     return stored.cats.map((c) => mergeOverride(c, stored.overrides[c.id]));
   }
-  return getBundledCatsForShelter(norm, getAllKnownSheltersInState(state));
+  const bundled = getBundledCatsForShelter(norm, getAllKnownSheltersInState(state));
+  if (!stored) return bundled;
+  const dismissed = new Set(stored.dismissedIds ?? []);
+  return bundled
+    .filter((c) => !dismissed.has(c.id))
+    .map((c) => mergeOverride(c, stored.overrides[c.id]));
 }
 
 /**

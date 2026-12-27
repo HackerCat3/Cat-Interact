@@ -72,6 +72,8 @@ export function CageCard({
     .slice(0, 3);
 
   const thumbUrl = getProxiedPhotoUrl(primaryCat.photo_url);
+  const partnerThumbUrl = partnerCat ? getProxiedPhotoUrl(partnerCat.photo_url) : undefined;
+  const hasRealPhotos = Boolean(thumbUrl || partnerThumbUrl);
 
   return (
     <article className={`cage-card ${isPair ? 'double-cage' : ''}`}>
@@ -94,93 +96,121 @@ export function CageCard({
         </div>
       </div>
 
-      <div className="cage-stage">
-        <div className="cage-bars" aria-hidden="true" />
-        <div className="cage-bed-decor" aria-hidden="true" />
-
-        {thumbUrl && (
-          <img
-            src={thumbUrl}
-            alt={`${primaryCat.shelter_name ?? 'Shelter'} photo of ${primaryCat.name}`}
-            loading="lazy"
-            onError={(e) => {
-              if (primaryCat.photo_url && e.currentTarget.src !== primaryCat.photo_url) {
-                e.currentTarget.src = primaryCat.photo_url;
-              } else {
-                e.currentTarget.style.display = 'none';
-              }
-            }}
-            style={{
-              position: 'absolute',
-              top: 8,
-              left: 8,
-              width: 44,
-              height: 44,
-              objectFit: 'cover',
-              borderRadius: 10,
-              border: '2px solid #fffdf9',
-              boxShadow: '0 2px 8px rgba(0,0,0,0.22)',
-              zIndex: 4,
-            }}
-          />
-        )}
-
-        <div className="cage-sprite-slot">
-          <span className="cage-emote" aria-hidden="true">
-            {p1.emote}
-          </span>
-          <CatSpriteCanvas
-            visual={primaryCat.visual_config}
-            animState={p1.anim}
-            eyeExpression={p1.eye}
-            size={120}
-            fps={p1.anim === 'play' ? 4 : 2.5}
-            label={`${primaryCat.name} age-resized pixel cat`}
-          />
-          {isPair && (
-            <span
-              style={{
-                fontFamily: 'var(--font-pixel)',
-                fontSize: '0.68rem',
-                background: 'rgba(255,253,249,0.92)',
-                padding: '0.1rem 0.45rem',
-                borderRadius: 6,
-                border: '1.5px solid var(--ink)',
-              }}
-            >
-              {primaryCat.name}
-            </span>
-          )}
-        </div>
-
-        {partnerCat && p2 && (
-          <div className="cage-sprite-slot">
-            <span className="cage-emote" aria-hidden="true">
-              {p2.emote}
-            </span>
-            <CatSpriteCanvas
-              visual={partnerCat.visual_config}
-              animState={p2.anim}
-              eyeExpression={p2.eye}
-              size={120}
-              flipX
-              fps={p2.anim === 'play' ? 4 : 2.4}
-              label={`${partnerCat.name} age-resized pixel cat`}
-            />
-            <span
-              style={{
-                fontFamily: 'var(--font-pixel)',
-                fontSize: '0.68rem',
-                background: 'rgba(255,253,249,0.92)',
-                padding: '0.1rem 0.45rem',
-                borderRadius: 6,
-                border: '1.5px solid var(--ink)',
-              }}
-            >
-              {partnerCat.name}
-            </span>
+      <div className={`cage-stage ${hasRealPhotos ? 'has-real-photo' : ''}`}>
+        {hasRealPhotos && (
+          <div className={`cage-photo-panel ${thumbUrl && partnerThumbUrl ? 'pair-photos' : ''}`}>
+            {thumbUrl && (
+              <button
+                type="button"
+                className="cage-photo-btn"
+                onClick={() => onQuickView(primaryCat)}
+                aria-label={`View real photo and quick profile of ${primaryCat.name}`}
+              >
+                <img
+                  src={thumbUrl}
+                  alt={`${primaryCat.shelter_name ?? 'Shelter'} photo of ${primaryCat.name}`}
+                  loading="lazy"
+                  className="cage-real-photo"
+                  onError={(e) => {
+                    if (primaryCat.photo_url && e.currentTarget.src !== primaryCat.photo_url) {
+                      e.currentTarget.src = primaryCat.photo_url;
+                    } else {
+                      e.currentTarget.style.display = 'none';
+                    }
+                  }}
+                />
+                <span className="cage-photo-badge">
+                  {partnerThumbUrl ? primaryCat.name : 'REAL PHOTO'}
+                </span>
+              </button>
+            )}
+            {partnerCat && partnerThumbUrl && (
+              <button
+                type="button"
+                className="cage-photo-btn"
+                onClick={() => onQuickView(partnerCat)}
+                aria-label={`View real photo and quick profile of ${partnerCat.name}`}
+              >
+                <img
+                  src={partnerThumbUrl}
+                  alt={`${partnerCat.shelter_name ?? 'Shelter'} photo of ${partnerCat.name}`}
+                  loading="lazy"
+                  className="cage-real-photo"
+                  onError={(e) => {
+                    if (partnerCat.photo_url && e.currentTarget.src !== partnerCat.photo_url) {
+                      e.currentTarget.src = partnerCat.photo_url;
+                    } else {
+                      e.currentTarget.style.display = 'none';
+                    }
+                  }}
+                />
+                <span className="cage-photo-badge">{partnerCat.name}</span>
+              </button>
+            )}
           </div>
         )}
+
+        <div className="cage-sprite-zone">
+          <div className="cage-bars" aria-hidden="true" />
+          <div className="cage-bed-decor" aria-hidden="true" />
+
+          <div className="cage-sprite-slot">
+            <span className="cage-emote" aria-hidden="true">
+              {p1.emote}
+            </span>
+            <CatSpriteCanvas
+              visual={primaryCat.visual_config}
+              animState={p1.anim}
+              eyeExpression={p1.eye}
+              size={hasRealPhotos ? 104 : 120}
+              fps={p1.anim === 'play' ? 4 : 2.5}
+              label={`${primaryCat.name} age-resized pixel cat`}
+            />
+            {isPair && (
+              <span
+                style={{
+                  fontFamily: 'var(--font-pixel)',
+                  fontSize: '0.64rem',
+                  background: 'rgba(255,253,249,0.92)',
+                  padding: '0.08rem 0.4rem',
+                  borderRadius: 6,
+                  border: '1.5px solid var(--ink)',
+                }}
+              >
+                {primaryCat.name}
+              </span>
+            )}
+          </div>
+
+          {partnerCat && p2 && (
+            <div className="cage-sprite-slot">
+              <span className="cage-emote" aria-hidden="true">
+                {p2.emote}
+              </span>
+              <CatSpriteCanvas
+                visual={partnerCat.visual_config}
+                animState={p2.anim}
+                eyeExpression={p2.eye}
+                size={hasRealPhotos ? 104 : 120}
+                flipX
+                fps={p2.anim === 'play' ? 4 : 2.4}
+                label={`${partnerCat.name} age-resized pixel cat`}
+              />
+              <span
+                style={{
+                  fontFamily: 'var(--font-pixel)',
+                  fontSize: '0.64rem',
+                  background: 'rgba(255,253,249,0.92)',
+                  padding: '0.08rem 0.4rem',
+                  borderRadius: 6,
+                  border: '1.5px solid var(--ink)',
+                }}
+              >
+                {partnerCat.name}
+              </span>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="cage-body">

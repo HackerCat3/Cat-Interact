@@ -5,6 +5,7 @@ import type { CatProfile } from '../../types/cat';
 import { PERSONALITY_MAP } from '../../data/personalities';
 import { SPECIAL_NEED_META } from '../../data/specialNeeds';
 import { getAgeLifeStage } from '../../engine/catProfileAdapter';
+import { getProxiedPhotoUrl } from '../../lib/catStore';
 import { CatSpriteCanvas } from '../shared/CatSpriteCanvas';
 import { formatAgeMonths } from './CageCard';
 
@@ -93,70 +94,83 @@ export function CatProfileModal({ cat, partner, onClose }: CatProfileModalProps)
             </button>
           </div>
 
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: '150px 1fr',
-              gap: '1rem',
-              alignItems: 'center',
-              marginBottom: '1rem',
-            }}
-          >
-            <div
+          {(() => {
+            const realPhotoUrl = getProxiedPhotoUrl(cat.photo_url);
+            return (
+              <div className="modal-hero-grid">
+                {realPhotoUrl ? (
+                  <div className="modal-real-photo-box">
+                    <img
+                      src={realPhotoUrl}
+                      alt={`${cat.shelter_name ?? 'Shelter'} photo of ${cat.name}`}
+                      onError={(e) => {
+                        if (cat.photo_url && e.currentTarget.src !== cat.photo_url) {
+                          e.currentTarget.src = cat.photo_url;
+                        }
+                      }}
+                    />
+                    <span className="portrait-label">REAL SHELTER PHOTO</span>
+                  </div>
+                ) : null}
+                <div
+                  style={{
+                    background: 'var(--bg-warm)',
+                    border: '2px solid var(--border-strong)',
+                    borderRadius: 14,
+                    padding: '0.6rem',
+                    display: 'grid',
+                    placeItems: 'center',
+                    minHeight: 140,
+                    gridColumn: realPhotoUrl ? undefined : '1 / -1',
+                  }}
+                >
+                  <CatSpriteCanvas
+                    visual={cat.visual_config}
+                    animState="sit"
+                    size={112}
+                    label={`${cat.name} age-resized sprite`}
+                  />
+                </div>
+              </div>
+            );
+          })()}
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', marginBottom: '1rem' }}>
+            <p
               style={{
-                background: 'var(--bg-warm)',
-                border: '2px solid var(--border-strong)',
-                borderRadius: 14,
-                padding: '0.6rem',
-                display: 'grid',
-                placeItems: 'center',
+                margin: 0,
+                fontSize: '0.92rem',
+                display: '-webkit-box',
+                WebkitLineClamp: 5,
+                WebkitBoxOrient: 'vertical',
+                overflow: 'hidden',
               }}
             >
-              <CatSpriteCanvas
-                visual={cat.visual_config}
-                animState="sit"
-                size={120}
-                label={`${cat.name} age-resized sprite`}
-              />
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
-              <p
-                style={{
-                  margin: 0,
-                  fontSize: '0.92rem',
-                  display: '-webkit-box',
-                  WebkitLineClamp: 5,
-                  WebkitBoxOrient: 'vertical',
-                  overflow: 'hidden',
-                }}
-              >
-                {cat.bio}
-              </p>
-              {partner && (
-                <div className="bonded-badge" style={{ alignSelf: 'flex-start' }}>
-                  <Heart size={12} fill="currentColor" aria-hidden="true" />
-                  Bonded with {partner.name} (joins room together!)
-                </div>
-              )}
-              <div className="trait-chip-row">
-                {(cat.special_needs ?? []).slice(0, 3).map((nid) => {
-                  const meta = SPECIAL_NEED_META[nid];
-                  return (
-                    <span
-                      key={nid}
-                      className={`trait-chip ${meta.tone === 'care' ? 'gi-warn' : ''}`}
-                    >
-                      {meta.emoji} {meta.short}
-                    </span>
-                  );
-                })}
-                {cat.personalities.slice(0, 4).map((tid) => (
-                  <span key={tid} className="trait-chip">
-                    {PERSONALITY_MAP[tid]?.label ?? tid}
-                  </span>
-                ))}
+              {cat.bio}
+            </p>
+            {partner && (
+              <div className="bonded-badge" style={{ alignSelf: 'flex-start' }}>
+                <Heart size={12} fill="currentColor" aria-hidden="true" />
+                Bonded with {partner.name} (joins room together!)
               </div>
+            )}
+            <div className="trait-chip-row">
+              {(cat.special_needs ?? []).slice(0, 3).map((nid) => {
+                const meta = SPECIAL_NEED_META[nid];
+                return (
+                  <span
+                    key={nid}
+                    className={`trait-chip ${meta.tone === 'care' ? 'gi-warn' : ''}`}
+                  >
+                    {meta.emoji} {meta.short}
+                  </span>
+                );
+              })}
+              {cat.personalities.slice(0, 4).map((tid) => (
+                <span key={tid} className="trait-chip">
+                  {PERSONALITY_MAP[tid]?.label ?? tid}
+                </span>
+              ))}
             </div>
           </div>
 

@@ -21,6 +21,17 @@
   --font-display: 'Fredoka', system-ui, -apple-system, sans-serif;
   --font-pixel: 'Silkscreen', 'JetBrains Mono', monospace;
   --font-mono: 'JetBrains Mono', monospace;
+  --target-size: 24px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+}
+
+@media (pointer: coarse) {
+  :root {
+    --target-size: 44px;
+  }
 }
 
 *,
@@ -38,6 +49,32 @@ body {
   font-family: var(--font-display);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  overflow-wrap: break-word;
+}
+
+html {
+  scroll-padding-top: calc(4.5rem + var(--safe-top));
+  scroll-padding-bottom: calc(2rem + var(--safe-bottom));
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+p,
+li {
+  text-wrap: pretty;
+}
+
+img,
+video {
+  max-inline-size: 100%;
+}
+
+:where(a, code) {
+  overflow-wrap: anywhere;
 }
 
 a {
@@ -93,11 +130,11 @@ button {
 .top-nav-inner {
   max-width: 1260px;
   margin: 0 auto;
-  padding: 0.75rem 1.25rem;
+  padding: max(0.65rem, var(--safe-top)) max(1.25rem, var(--safe-right)) 0.65rem max(1.25rem, var(--safe-left));
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.75rem 1rem;
   flex-wrap: wrap;
 }
 
@@ -195,7 +232,7 @@ button {
   max-width: 1260px;
   width: 100%;
   margin: 0 auto;
-  padding: 1.5rem 1.25rem 3rem;
+  padding: 1.25rem max(1.25rem, var(--safe-right)) max(3rem, calc(1.5rem + var(--safe-bottom))) max(1.25rem, var(--safe-left));
 }
 
 /* Buttons */
@@ -332,8 +369,10 @@ button {
 
 .search-box {
   position: relative;
-  min-width: 240px;
-  flex: 0 1 310px;
+  min-width: 0;
+  width: 100%;
+  flex: 1 1 240px;
+  max-width: 340px;
 }
 
 .search-box input {
@@ -358,7 +397,7 @@ button {
 /* Shelter Cage Grid */
 .shelter-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr));
   gap: 1.3rem;
 }
 
@@ -418,16 +457,102 @@ button {
 
 .cage-stage {
   position: relative;
-  min-height: 176px;
-  padding: 1rem 1rem 0.5rem;
+  min-height: 204px;
+  padding: 0.85rem 0.9rem 0.65rem;
   background:
     linear-gradient(180deg, #f9f0e1 0%, #f2e2ca 64%, #d9be9c 64%, #cca982 100%);
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  gap: 1.25rem;
+  gap: 0.9rem;
   overflow: hidden;
   border-bottom: 2px solid var(--border-soft);
+}
+
+.cage-stage.has-real-photo {
+  display: grid;
+  grid-template-columns: minmax(112px, 46%) minmax(0, 1fr);
+  align-items: stretch;
+  padding: 0;
+  gap: 0;
+}
+
+.cage-card.double-cage .cage-stage.has-real-photo {
+  grid-template-columns: minmax(140px, 40%) minmax(0, 1fr);
+}
+
+.cage-photo-panel {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  background: #2c221d;
+  border-right: 2.5px solid var(--ink);
+  overflow: hidden;
+  min-height: 204px;
+}
+
+.cage-photo-panel.pair-photos {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  background: var(--ink);
+}
+
+.cage-photo-btn {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 204px;
+  padding: 0;
+  border: 0;
+  background: #2c221d;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.cage-photo-btn:hover .cage-real-photo,
+.cage-photo-btn:focus-visible .cage-real-photo {
+  transform: scale(1.04);
+}
+
+.cage-real-photo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  display: block;
+  transition: transform 0.25s ease;
+}
+
+.cage-photo-badge {
+  position: absolute;
+  left: 7px;
+  bottom: 7px;
+  padding: 0.16rem 0.48rem;
+  border-radius: 6px;
+  background: rgba(28, 21, 18, 0.84);
+  color: #fff8ee;
+  font-family: var(--font-pixel);
+  font-size: 0.58rem;
+  letter-spacing: 0.03em;
+  border: 1px solid rgba(255, 240, 220, 0.32);
+  pointer-events: none;
+  max-width: calc(100% - 14px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cage-sprite-zone {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 0.85rem 0.65rem 0.6rem;
+  min-height: 204px;
+  overflow: hidden;
 }
 
 /* Subtle pixel cage bars overlay on upper window */
@@ -632,6 +757,67 @@ dialog.cat-dialog::backdrop {
   gap: 0.85rem;
 }
 
+.profile-visual-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.profile-photo-hero {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 14px;
+  border: 2.5px solid var(--ink);
+  background: #2c221d;
+  overflow: hidden;
+  box-shadow: 0 4px 14px rgba(37, 29, 26, 0.14);
+}
+
+.profile-photo-hero img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  display: block;
+}
+
+.profile-sprite-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 12px;
+  border: 2px solid var(--border-strong);
+  background: #f5ead6;
+}
+
+.modal-hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 140px;
+  gap: 0.85rem;
+  margin-bottom: 1rem;
+  align-items: stretch;
+}
+
+.modal-real-photo-box {
+  position: relative;
+  border-radius: 14px;
+  border: 2.5px solid var(--ink);
+  background: #2c221d;
+  overflow: hidden;
+  aspect-ratio: 4 / 3;
+  min-height: 165px;
+}
+
+.modal-real-photo-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  display: block;
+}
+
 .portrait-box {
   aspect-ratio: 1;
   border-radius: 12px;
@@ -807,8 +993,9 @@ dialog.cat-dialog::backdrop {
 }
 
 .brand-select {
-  min-height: 40px;
-  min-width: 240px;
+  min-height: 44px;
+  min-width: 0;
+  width: min(320px, 100%);
   padding: 0.42rem 0.85rem;
   border-radius: 10px;
   border: 2px solid var(--border-strong);
@@ -941,8 +1128,8 @@ dialog.cat-dialog::backdrop {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  min-width: 240px;
-  flex: 1 1 320px;
+  min-width: 0;
+  flex: 1 1 280px;
 }
 
 .nearby-eyebrow {
@@ -993,13 +1180,15 @@ dialog.cat-dialog::backdrop {
 }
 
 .nearby-location-input {
-  min-height: 38px;
-  min-width: 205px;
-  padding: 0.35rem 0.75rem;
+  min-height: 44px;
+  min-width: 0;
+  width: min(230px, 100%);
+  flex: 1 1 170px;
+  padding: 0.4rem 0.75rem;
   border-radius: 9px;
   border: 2px solid var(--border-strong);
   background: var(--bg-card);
-  font-size: 0.88rem;
+  font-size: max(1rem, 0.88em);
 }
 
 .nearby-error-banner {
@@ -1081,17 +1270,19 @@ dialog.cat-dialog::backdrop {
 
 .nearby-shelter-search {
   position: relative;
-  min-width: 210px;
+  min-width: 0;
+  flex: 1 1 190px;
+  max-width: 260px;
 }
 
 .nearby-shelter-search input {
   width: 100%;
-  min-height: 34px;
-  padding: 0.3rem 0.65rem 0.3rem 1.95rem;
+  min-height: 40px;
+  padding: 0.35rem 0.65rem 0.35rem 1.95rem;
   border-radius: 9px;
   border: 1.5px solid var(--border-strong);
   background: var(--bg-card);
-  font-size: 0.84rem;
+  font-size: max(1rem, 0.84em);
 }
 
 .nearby-shelter-search-icon {
@@ -1105,7 +1296,7 @@ dialog.cat-dialog::backdrop {
 
 .nearby-shelters-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(248px, 100%), 1fr));
   gap: 0.7rem;
   max-height: 410px;
   overflow-y: auto;
@@ -1256,4 +1447,428 @@ dialog.cat-dialog::backdrop {
   justify-content: space-between;
   gap: 0.5rem;
   flex-wrap: wrap;
+}
+
+/* ============================================================
+   INTERACTION ROOM HUD & VIRTUAL JOYSTICK (MULTI-DEVICE)
+   ============================================================ */
+.room-hud-top {
+  position: fixed;
+  top: max(10px, var(--safe-top));
+  left: max(10px, var(--safe-left));
+  right: max(10px, var(--safe-right));
+  z-index: 25;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+  pointer-events: none;
+}
+
+.room-hud-cats {
+  display: flex;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: min(560px, calc(100vw - 180px));
+}
+
+.room-hud-card {
+  width: 224px;
+  max-width: 100%;
+  padding: 0.45rem 0.58rem;
+  border-radius: 12px;
+  background: rgba(28, 21, 18, 0.84);
+  backdrop-filter: blur(8px);
+  border: 2px solid rgba(243, 224, 198, 0.34);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+  color: #fff;
+  pointer-events: auto;
+}
+
+.room-hud-card.pair {
+  width: 196px;
+}
+
+.room-hud-avatar-btn {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border-radius: 9px;
+  border: 2px solid rgba(255, 244, 228, 0.72);
+  overflow: hidden;
+  background: #3a2d26;
+  flex-shrink: 0;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.room-hud-avatar-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  display: block;
+}
+
+.room-hud-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.35rem;
+  pointer-events: auto;
+  flex-shrink: 0;
+}
+
+.room-hud-actions-row {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.room-quick-dock {
+  position: fixed;
+  bottom: max(48px, calc(var(--safe-bottom) + 40px));
+  right: max(12px, var(--safe-right));
+  z-index: 24;
+  display: flex;
+  align-items: center;
+  gap: 0.36rem;
+  padding: 0.35rem 0.45rem;
+  border-radius: 14px;
+  background: rgba(28, 21, 18, 0.86);
+  backdrop-filter: blur(8px);
+  border: 2px solid rgba(243, 224, 198, 0.34);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.34);
+}
+
+.room-hover-hint {
+  position: fixed;
+  bottom: max(10px, var(--safe-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 18;
+  padding: 0.35rem 0.78rem;
+  border-radius: 999px;
+  background: rgba(24, 18, 15, 0.78);
+  color: rgba(255, 245, 232, 0.94);
+  font-size: 0.73rem;
+  font-family: var(--font-mono);
+  pointer-events: none;
+  white-space: nowrap;
+  max-width: calc(100vw - 24px - var(--safe-left) - var(--safe-right));
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Multi-Device Virtual Joystick */
+.virtual-joystick-cluster {
+  position: fixed;
+  bottom: max(48px, calc(var(--safe-bottom) + 40px));
+  left: max(12px, var(--safe-left));
+  z-index: 26;
+  display: flex;
+  align-items: flex-end;
+  gap: 0.55rem;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  pointer-events: none;
+}
+
+.virtual-joystick-pad {
+  width: clamp(92px, 24vw, 124px);
+  height: clamp(92px, 24vw, 124px);
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 45%, rgba(45, 35, 29, 0.78), rgba(22, 16, 13, 0.88));
+  border: 2.5px solid rgba(255, 240, 220, 0.5);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42), inset 0 0 14px rgba(255, 232, 200, 0.1);
+  position: relative;
+  touch-action: none;
+  display: grid;
+  place-items: center;
+  pointer-events: auto;
+  cursor: grab;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.virtual-joystick-pad.active {
+  cursor: grabbing;
+  border-color: var(--accent-gold);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.5), 0 0 0 3px rgba(227, 168, 43, 0.28);
+}
+
+.virtual-joystick-ring {
+  position: absolute;
+  inset: 14%;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(255, 240, 220, 0.24);
+  pointer-events: none;
+}
+
+.virtual-joystick-arrow {
+  position: absolute;
+  font-size: 0.62rem;
+  line-height: 1;
+  color: rgba(255, 240, 220, 0.48);
+  pointer-events: none;
+  font-family: var(--font-pixel);
+}
+
+.virtual-joystick-arrow.up { top: 6px; left: 50%; transform: translateX(-50%); }
+.virtual-joystick-arrow.down { bottom: 6px; left: 50%; transform: translateX(-50%); }
+.virtual-joystick-arrow.left { left: 7px; top: 50%; transform: translateY(-50%); }
+.virtual-joystick-arrow.right { right: 7px; top: 50%; transform: translateY(-50%); }
+
+.virtual-joystick-knob {
+  width: 40%;
+  height: 40%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff8ec, #e8cca5);
+  border: 2.5px solid #251d1a;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.36);
+  pointer-events: none;
+  will-change: transform;
+}
+
+.virtual-joystick-side {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  pointer-events: auto;
+}
+
+.virtual-joystick-crouch {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0.38rem 0.72rem;
+  border-radius: 12px;
+  border: 2px solid var(--ink);
+  font-weight: 700;
+  font-size: 0.8rem;
+  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.4);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  touch-action: manipulation;
+}
+
+/* Room Photo Peek Lightbox */
+.room-photo-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  background: rgba(18, 13, 10, 0.76);
+  backdrop-filter: blur(5px);
+  display: grid;
+  place-items: center;
+  padding: max(1rem, var(--safe-top)) max(1rem, var(--safe-right)) max(1rem, var(--safe-bottom)) max(1rem, var(--safe-left));
+}
+
+.room-photo-lightbox-card {
+  width: min(460px, 100%);
+  background: var(--bg-card);
+  border: 3px solid var(--ink);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+.room-photo-lightbox-card img {
+  width: 100%;
+  max-height: 62dvh;
+  object-fit: cover;
+  object-position: center 22%;
+  display: block;
+  background: #2c221d;
+}
+
+/* ============================================================
+   RESPONSIVE BREAKPOINTS (PHONES, TABLETS, SHORT LANDSCAPE)
+   ============================================================ */
+@media (max-width: 720px) {
+  .top-nav-inner {
+    padding-block: max(0.55rem, var(--safe-top)) 0.55rem;
+  }
+
+  .brand-badge {
+    width: 34px;
+    height: 34px;
+    font-size: 0.85rem;
+  }
+
+  .brand-title {
+    font-size: 1.15rem;
+  }
+
+  .brand-sub {
+    font-size: 0.56rem;
+  }
+
+  .nav-links {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .nav-link {
+    padding: 0.4rem 0.72rem;
+    font-size: 0.88rem;
+  }
+
+  .page-main {
+    padding: 0.9rem max(0.85rem, var(--safe-right)) max(2.25rem, calc(1rem + var(--safe-bottom))) max(0.85rem, var(--safe-left));
+  }
+
+  .shelter-hero {
+    padding: 1.05rem 1.1rem;
+  }
+
+  .shelter-switcher-bar,
+  .nearby-panel,
+  .card-panel {
+    padding: 0.9rem;
+  }
+
+  .shelter-select-group {
+    width: 100%;
+  }
+
+  .brand-select {
+    width: 100%;
+  }
+
+  .nearby-actions-group,
+  .nearby-search-form {
+    width: 100%;
+  }
+
+  .nearby-location-input {
+    width: 100%;
+  }
+
+  .search-box {
+    max-width: 100%;
+  }
+
+  .pixel-bar-row {
+    grid-template-columns: 92px 1fr 34px;
+    font-size: 0.82rem;
+  }
+
+  .dialog-inner {
+    padding: 1rem 1.05rem 1.15rem;
+  }
+
+  .modal-hero-grid {
+    grid-template-columns: 1fr;
+  }
+
+  /* Compact Room HUD on narrow phones so joystick & quick dock never collide */
+  .room-hud-cats {
+    max-width: calc(100vw - 128px - var(--safe-left) - var(--safe-right));
+  }
+
+  .room-hud-card,
+  .room-hud-card.pair {
+    width: min(192px, 100%);
+    padding: 0.36rem 0.48rem;
+  }
+
+  .room-hud-avatar-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .room-hud-btn-label {
+    display: none;
+  }
+
+  .room-quick-dock {
+    flex-direction: column;
+    align-items: stretch;
+    bottom: max(46px, calc(var(--safe-bottom) + 38px));
+    right: max(10px, var(--safe-right));
+    padding: 0.32rem;
+    gap: 0.32rem;
+  }
+
+  .room-quick-dock .btn {
+    min-height: 40px;
+    padding: 0.32rem 0.52rem;
+    justify-content: center;
+  }
+
+  .virtual-joystick-cluster {
+    bottom: max(46px, calc(var(--safe-bottom) + 38px));
+    left: max(10px, var(--safe-left));
+  }
+}
+
+/* Very narrow phones (< 400px): stack photo above sprite in CageCard if needed */
+@media (max-width: 400px) {
+  .cage-stage.has-real-photo,
+  .cage-card.double-cage .cage-stage.has-real-photo {
+    grid-template-columns: 1fr;
+  }
+
+  .cage-photo-panel {
+    border-right: 0;
+    border-bottom: 2.5px solid var(--ink);
+    min-height: 196px;
+  }
+
+  .cage-photo-btn {
+    min-height: 196px;
+  }
+
+  .cage-sprite-zone {
+    min-height: 144px;
+  }
+}
+
+/* Short landscape phones (e.g. iPhone/Android rotated horizontally) */
+@media (max-height: 500px) and (orientation: landscape) {
+  .room-hud-card,
+  .room-hud-card.pair {
+    width: 176px;
+    padding: 0.28rem 0.42rem;
+  }
+
+  .virtual-joystick-pad {
+    width: 84px;
+    height: 84px;
+  }
+
+  .virtual-joystick-cluster {
+    bottom: max(36px, calc(var(--safe-bottom) + 30px));
+  }
+
+  .room-quick-dock {
+    bottom: max(36px, calc(var(--safe-bottom) + 30px));
+    flex-direction: row;
+  }
+
+  .room-hover-hint {
+    bottom: max(4px, var(--safe-bottom));
+    font-size: 0.66rem;
+    padding: 0.22rem 0.6rem;
+  }
+}
+
+/* Ensure touch targets stay >= 44px on coarse pointer devices */
+@media (pointer: coarse) {
+  .btn,
+  .btn-sm,
+  .filter-pill,
+  .autosync-toggle,
+  .nearby-mini-pill,
+  .shelter-pill-remove {
+    min-height: var(--target-size);
+  }
+
+  .shelter-pill-remove {
+    min-width: 36px;
+  }
 }

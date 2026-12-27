@@ -314,9 +314,9 @@ export function CatProfilePage({ cats, onCatsUpdated }: CatProfilePageProps) {
         {/* Left Column: Real MEOW Photo + Age-Resized Pixel Sprite + Exact Cat-Only Pixelator */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
           <div className="card-panel">
-            <div className="photo-sprite-pair">
-              <div className="portrait-box">
-                {proxiedPhoto ? (
+            <div className="profile-visual-stack">
+              {proxiedPhoto ? (
+                <div className="profile-photo-hero">
                   <img
                     src={proxiedPhoto}
                     alt={`${shelterLabel} photograph of ${cat.name}`}
@@ -326,45 +326,35 @@ export function CatProfilePage({ cats, onCatsUpdated }: CatProfilePageProps) {
                       }
                     }}
                   />
-                ) : (
-                  <div
-                    style={{
-                      width: '100%',
-                      height: '100%',
-                      background: `radial-gradient(circle at 50% 40%, ${cat.visual_config.secondary_hex}33, ${cat.visual_config.primary_hex}44)`,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      padding: '0.75rem',
-                      textAlign: 'center',
-                    }}
-                  >
-                    <CatSpriteCanvas
-                      visual={cat.visual_config}
-                      animState="sit"
-                      size={90}
-                      animate={false}
-                      label={`${cat.name} rescue card illustration`}
-                    />
-                  </div>
-                )}
-                <span className="portrait-label">SHELTER PHOTO</span>
-              </div>
+                  <span className="portrait-label">REAL SHELTER PHOTO</span>
+                </div>
+              ) : null}
 
-              <div className="portrait-box" style={{ background: '#f5ead6' }}>
+              <div className="profile-sprite-strip">
                 <CatSpriteCanvas
                   visual={cat.visual_config}
                   animState={previewAnim}
-                  size={120}
+                  size={104}
                   fps={previewAnim === 'play' || previewAnim === 'walk' ? 4 : 2.5}
                   label={`${cat.name} age-resized pixel sprite`}
                 />
-                <span className="portrait-label">
-                  {cat.visual_config.use_pixelated_cutout
-                    ? 'EXACT PIXEL CAT'
-                    : `AGE SCALE ${cat.visual_config.size_scale.toFixed(2)}×`}
-                </span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div
+                    style={{
+                      fontFamily: 'var(--font-pixel)',
+                      fontSize: '0.68rem',
+                      color: 'var(--ink-muted)',
+                      marginBottom: '0.25rem',
+                    }}
+                  >
+                    {cat.visual_config.use_pixelated_cutout
+                      ? 'EXACT PIXEL CAT SPRITE'
+                      : `INTERACTIVE PIXEL SPRITE · ${cat.visual_config.size_scale.toFixed(2)}×`}
+                  </div>
+                  <div style={{ fontSize: '0.84rem', color: 'var(--ink)' }}>
+                    {cat.name}’s in-room sprite, matched to their real coat colors and age size.
+                  </div>
+                </div>
               </div>
             </div>
 

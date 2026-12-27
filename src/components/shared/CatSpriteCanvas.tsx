@@ -35,6 +35,7 @@ export function CatSpriteCanvas({
   preserveStageHeight = true,
 }: CatSpriteCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [cutoutNatSize, setCutoutNatSize] = useState<number>(48);
   const [dpr, setDpr] = useState<number>(() =>
     typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 3) : 1
   );
@@ -129,13 +130,20 @@ export function CatSpriteCanvas({
     };
   }, [visual, animState, eyeExpression, animate, flipX, fps, physPx, useCutout]);
 
+  const cutoutPhysScale = Math.max(1, Math.round((size * scaleFactor * dpr) / Math.max(16, cutoutNatSize)));
+  const cutoutCssPx = Math.round((cutoutPhysScale * cutoutNatSize) / dpr);
+
   const innerEl = useCutout && visual.pixelated_cutout_url ? (
     <img
       src={visual.pixelated_cutout_url}
       alt={label ?? 'Exact pixelated cat sprite'}
+      onLoad={(e) => {
+        const nw = e.currentTarget.naturalWidth;
+        if (nw >= 16 && nw !== cutoutNatSize) setCutoutNatSize(nw);
+      }}
       style={{
-        width: `${Math.round(size * scaleFactor)}px`,
-        height: `${Math.round(size * scaleFactor)}px`,
+        width: `${cutoutCssPx}px`,
+        height: `${cutoutCssPx}px`,
         objectFit: 'contain',
         imageRendering: 'pixelated',
         transform: flipX ? 'scaleX(-1)' : undefined,
